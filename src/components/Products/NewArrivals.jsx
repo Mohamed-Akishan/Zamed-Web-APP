@@ -40,18 +40,14 @@ const NewArrivals = () => {
     });
 
     // ============================================================
-    // Drag scroll state
+    // Native touch scroll state
     // ============================================================
-    const [isDragging, setIsDragging] = useState(false);
-    const [startX, setStartX] = useState(0);
-    const [scrollLeft, setScrollLeft] = useState(0);
-    const [dragVelocity, setDragVelocity] = useState(0);
     const [isAutoPlaying, setIsAutoPlaying] = useState(true);
-    const velocityRef = useRef(0);
-    const lastMoveTimeRef = useRef(0);
-    const lastMoveXRef = useRef(0);
-    const animationFrameRef = useRef(null);
+    const [canAutoPlay, setCanAutoPlay] = useState(false);
     const scrollTimeoutRef = useRef(null);
+    const touchStartRef = useRef(null);
+    const suppressClickRef = useRef(false);
+    const suppressClickTimeoutRef = useRef(null);
 
     // ============================================================
     // Use centralized favorites hook
@@ -69,6 +65,20 @@ const NewArrivals = () => {
     const sectionRef = useRef(null);
     const { addToCart } = useCart();
     const isScrollingRef = useRef(false);
+
+    useEffect(() => {
+        const pointerQuery = window.matchMedia("(hover: hover) and (pointer: fine)");
+        const updatePointerMode = () => setCanAutoPlay(pointerQuery.matches);
+        updatePointerMode();
+
+        if (pointerQuery.addEventListener) {
+            pointerQuery.addEventListener("change", updatePointerMode);
+            return () => pointerQuery.removeEventListener("change", updatePointerMode);
+        }
+
+        pointerQuery.addListener(updatePointerMode);
+        return () => pointerQuery.removeListener(updatePointerMode);
+    }, []);
 
     const loadSettings = useCallback(() => {
         try {
@@ -281,140 +291,53 @@ const NewArrivals = () => {
         };
     }, [loadNewArrivals, loadSettings]);
 
-    // ============================================================
-    // DRAG SCROLL
-    // ============================================================
-    const getScrollContainer = () => scrollContainerRef.current;
-
-    const handleDragStart = (e) => {
-        const container = getScrollContainer();
-        if (!container) return;
-
-        setIsAutoPlaying(false);
-        
-        if (animationFrameRef.current) {
-            cancelAnimationFrame(animationFrameRef.current);
-            animationFrameRef.current = null;
-        }
-
-        setIsDragging(true);
-        const clientX = e.type === 'mousedown' ? e.clientX : e.touches[0].clientX;
-        setStartX(clientX);
-        setScrollLeft(container.scrollLeft);
-        setDragVelocity(0);
-        velocityRef.current = 0;
-        lastMoveTimeRef.current = Date.now();
-        lastMoveXRef.current = clientX;
-
-        container.style.userSelect = 'none';
-        container.style.pointerEvents = 'none';
-        
-        if (e.type === 'touchstart') {
-            e.preventDefault();
+    const handleScrollPointerDown = (event) => {
+        if (event.pointerType === "touch") {
+            touchStartRef.current = { x: event.clientX, y: event.clientY };
         }
     };
 
-    const handleDragMove = (e) => {
-        if (!isDragging) return;
+    const handleScrollPointerUp = (event) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        if (!start) return;
 
-        const container = getScrollContainer();
-        if (!container) return;
+        const distance = Math.hypot(event.clientX - start.x, event.clientY - start.y);
+        if (distance < 12) return;
 
-        const clientX = e.type === 'mousemove' ? e.clientX : e.touches[0].clientX;
-        const deltaX = clientX - startX;
-        const newScrollLeft = scrollLeft - deltaX;
-        
-        const now = Date.now();
-        const timeDelta = now - lastMoveTimeRef.current;
-        if (timeDelta > 0) {
-            const moveDelta = clientX - lastMoveXRef.current;
-            velocityRef.current = moveDelta / timeDelta;
-            setDragVelocity(velocityRef.current);
+        suppressClickRef.current = true;
+        if (suppressClickTimeoutRef.current) {
+            clearTimeout(suppressClickTimeoutRef.current);
         }
-        lastMoveTimeRef.current = now;
-        lastMoveXRef.current = clientX;
-
-        container.scrollLeft = newScrollLeft;
-
-        if (e.type === 'touchmove') {
-            e.preventDefault();
-        }
+        suppressClickTimeoutRef.current = setTimeout(() => {
+            suppressClickRef.current = false;
+            suppressClickTimeoutRef.current = null;
+        }, 400);
     };
 
-    const handleDragEnd = (e) => {
-        if (!isDragging) return;
-
-        const container = getScrollContainer();
-        if (!container) {
-            setIsDragging(false);
-            return;
-        }
-
-        setIsDragging(false);
-        container.style.userSelect = '';
-        container.style.pointerEvents = '';
-
-        const velocity = velocityRef.current;
-        if (Math.abs(velocity) > 0.2) {
-            const momentum = velocity * 25;
-            const startScroll = container.scrollLeft;
-            const maxScroll = container.scrollWidth - container.clientWidth;
-            const target = Math.max(0, Math.min(maxScroll, startScroll + momentum));
-            
-            container.scrollTo({
-                left: target,
-                behavior: 'smooth'
-            });
-        }
-        
-        setTimeout(() => {
-            if (newArrivals.length > 3 && isVisible) {
-                setIsAutoPlaying(true);
-            }
-        }, 2000);
+    const handleScrollPointerCancel = () => {
+        touchStartRef.current = null;
     };
 
-    // Mouse event handlers
-    const onMouseDown = (e) => {
-        if (e.button !== 0) return;
-        handleDragStart(e);
-    };
-
-    const onMouseMove = (e) => {
-        handleDragMove(e);
-    };
-
-    const onMouseUp = (e) => {
-        handleDragEnd(e);
-    };
-
-    const onMouseLeave = (e) => {
-        if (isDragging) {
-            handleDragEnd(e);
+    const handleScrollClickCapture = (event) => {
+        if (!suppressClickRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        suppressClickRef.current = false;
+        if (suppressClickTimeoutRef.current) {
+            clearTimeout(suppressClickTimeoutRef.current);
+            suppressClickTimeoutRef.current = null;
         }
     };
 
-    // Touch event handlers
-    const onTouchStart = (e) => {
-        handleDragStart(e);
-    };
-
-    const onTouchMove = (e) => {
-        handleDragMove(e);
-    };
-
-    const onTouchEnd = (e) => {
-        handleDragEnd(e);
-    };
-
-    // Clean up
+    // Clean up pending scroll and click-suppression timers.
     useEffect(() => {
         return () => {
-            if (animationFrameRef.current) {
-                cancelAnimationFrame(animationFrameRef.current);
-            }
             if (scrollTimeoutRef.current) {
                 clearTimeout(scrollTimeoutRef.current);
+            }
+            if (suppressClickTimeoutRef.current) {
+                clearTimeout(suppressClickTimeoutRef.current);
             }
         };
     }, []);
@@ -571,10 +494,10 @@ const NewArrivals = () => {
     // AUTO-PLAY
     // ============================================================
     useEffect(() => {
-        if (newArrivals.length <= 3 || !isVisible || !isAutoPlaying || isDragging) return;
+        if (newArrivals.length <= 3 || !isVisible || !isAutoPlaying || !canAutoPlay) return;
         
         const interval = setInterval(() => {
-            if (!isScrollingRef.current && !isDragging) {
+            if (!isScrollingRef.current) {
                 const container = scrollContainerRef.current;
                 if (container) {
                     const maxScroll = container.scrollWidth - container.clientWidth;
@@ -588,7 +511,7 @@ const NewArrivals = () => {
         }, 5000);
         
         return () => clearInterval(interval);
-    }, [newArrivals.length, isVisible, isAutoPlaying, isDragging]);
+    }, [newArrivals.length, isVisible, isAutoPlaying, canAutoPlay]);
 
     const handleColorClick = (productId, color, e) => {
         e.stopPropagation();
@@ -710,9 +633,6 @@ const NewArrivals = () => {
             <style>{`
                 .hide-scrollbar::-webkit-scrollbar { display: none; }
                 .hide-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
-                .snap-scroll { scroll-snap-type: x mandatory; }
-                .dragging * { cursor: grabbing !important; }
-                .dragging .product-card { pointer-events: none; }
             `}</style>
             <div className="mx-auto max-w-[1500px] px-5 sm:px-8 lg:px-12">
                 <div className="relative mb-12 text-center md:mb-16">
@@ -747,19 +667,15 @@ const NewArrivals = () => {
 
                     <motion.div 
                         ref={scrollContainerRef} 
-                        className={`flex gap-4 sm:gap-5 lg:gap-6 overflow-x-auto scroll-smooth snap-x snap-mandatory pb-4 hide-scrollbar ${isDragging ? 'dragging' : ''}`}
+                        className="product-horizontal-scroller flex gap-4 sm:gap-5 lg:gap-6 overflow-x-auto scroll-smooth snap-x snap-mandatory pb-4 hide-scrollbar"
                         variants={containerVariants}
                         initial="hidden"
                         animate={isVisible ? "visible" : "hidden"}
                         key={`newarrivals-${version}`}
-                        onMouseDown={onMouseDown}
-                        onMouseMove={onMouseMove}
-                        onMouseUp={onMouseUp}
-                        onMouseLeave={onMouseLeave}
-                        onTouchStart={onTouchStart}
-                        onTouchMove={onTouchMove}
-                        onTouchEnd={onTouchEnd}
-                        style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
+                        onPointerDown={handleScrollPointerDown}
+                        onPointerUp={handleScrollPointerUp}
+                        onPointerCancel={handleScrollPointerCancel}
+                        onClickCapture={handleScrollClickCapture}
                     >
                         {newArrivals.map((product) => {
                             const currentImage = currentImages[product.id] || product.image || fallbackProductImage;

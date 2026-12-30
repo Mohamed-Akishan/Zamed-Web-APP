@@ -26,6 +26,7 @@ const FeaturedCollection = () => {
     const [colorImages, setColorImages] = useState({});
     const [currentIndex, setCurrentIndex] = useState(0);
     const [isTransitioning, setIsTransitioning] = useState(false);
+    const [canAutoPlay, setCanAutoPlay] = useState(false);
     const [showFullImage, setShowFullImage] = useState(false);
     const [fullImageUrl, setFullImageUrl] = useState("");
     const [hoveredProduct, setHoveredProduct] = useState(null);
@@ -48,10 +49,27 @@ const FeaturedCollection = () => {
     } = useFavorites();
 
     const favoritesKey = useRef(0);
+    const touchStartRef = useRef(null);
+    const suppressClickRef = useRef(false);
+    const suppressClickTimeoutRef = useRef(null);
     
     useEffect(() => {
         favoritesKey.current += 1;
     }, [version]);
+
+    useEffect(() => {
+        const pointerQuery = window.matchMedia("(hover: hover) and (pointer: fine)");
+        const updatePointerMode = () => setCanAutoPlay(pointerQuery.matches);
+        updatePointerMode();
+
+        if (pointerQuery.addEventListener) {
+            pointerQuery.addEventListener("change", updatePointerMode);
+            return () => pointerQuery.removeEventListener("change", updatePointerMode);
+        }
+
+        pointerQuery.addListener(updatePointerMode);
+        return () => pointerQuery.removeListener(updatePointerMode);
+    }, []);
 
     const loadSettings = useCallback(() => {
         const siteSettings = JSON.parse(localStorage.getItem('site_settings') || '{}');
@@ -378,6 +396,50 @@ const FeaturedCollection = () => {
         setTimeout(() => setIsTransitioning(false), 500);
     };
 
+    const handleSlidePointerDown = (event) => {
+        if (event.pointerType === "touch") {
+            touchStartRef.current = { x: event.clientX, y: event.clientY };
+        }
+    };
+
+    const handleSlidePointerUp = (event) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        if (!start || featuredProducts.length <= 1) return;
+
+        const deltaX = event.clientX - start.x;
+        const deltaY = event.clientY - start.y;
+        if (Math.abs(deltaX) < 40 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
+
+        suppressClickRef.current = true;
+        if (suppressClickTimeoutRef.current) {
+            clearTimeout(suppressClickTimeoutRef.current);
+        }
+        suppressClickTimeoutRef.current = setTimeout(() => {
+            suppressClickRef.current = false;
+            suppressClickTimeoutRef.current = null;
+        }, 400);
+
+        setCurrentIndex((index) => (
+            (index + (deltaX < 0 ? 1 : -1) + featuredProducts.length) % featuredProducts.length
+        ));
+    };
+
+    const handleSlidePointerCancel = () => {
+        touchStartRef.current = null;
+    };
+
+    const handleSlideClickCapture = (event) => {
+        if (!suppressClickRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        suppressClickRef.current = false;
+        if (suppressClickTimeoutRef.current) {
+            clearTimeout(suppressClickTimeoutRef.current);
+            suppressClickTimeoutRef.current = null;
+        }
+    };
+
     const goToSlide = (index) => {
         if (isTransitioning || index === currentIndex) return;
         setIsTransitioning(true);
@@ -386,14 +448,22 @@ const FeaturedCollection = () => {
     };
 
     useEffect(() => {
-        if (featuredProducts.length <= 1) return;
+        if (featuredProducts.length <= 1 || !canAutoPlay) return;
         const interval = setInterval(() => {
             if (!isTransitioning) {
                 goToNext();
             }
         }, 5000);
         return () => clearInterval(interval);
-    }, [featuredProducts.length, isTransitioning]);
+    }, [featuredProducts.length, isTransitioning, canAutoPlay]);
+
+    useEffect(() => {
+        return () => {
+            if (suppressClickTimeoutRef.current) {
+                clearTimeout(suppressClickTimeoutRef.current);
+            }
+        };
+    }, []);
 
     useEffect(() => {
         const handleKeyDown = (e) => {
@@ -484,7 +554,14 @@ const FeaturedCollection = () => {
                             </div>
                         )}
 
-                        <div className="overflow-hidden rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.25)] transform perspective-1000">
+                        <div
+                            className="overflow-hidden rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.25)] transform perspective-1000"
+                            style={{ touchAction: "pan-y" }}
+                            onPointerDown={handleSlidePointerDown}
+                            onPointerUp={handleSlidePointerUp}
+                            onPointerCancel={handleSlidePointerCancel}
+                            onClickCapture={handleSlideClickCapture}
+                        >
                             <div 
                                 className="flex transition-transform duration-500 ease-in-out"
                                 style={{ transform: `translateX(-${currentIndex * 100}%)` }}

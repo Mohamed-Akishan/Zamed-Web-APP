@@ -3,6 +3,17 @@
 @tailwind components;
 @tailwind utilities;
 
+.product-horizontal-scroller {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+@media (max-width: 767px) {
+  .product-horizontal-scroller {
+    scroll-snap-type: x proximity;
+  }
+}
+
 @layer base {
   body {
     @apply bg-gray-50;
