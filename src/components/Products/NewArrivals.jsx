@@ -68,16 +68,25 @@ const NewArrivals = () => {
 
     useEffect(() => {
         const pointerQuery = window.matchMedia("(hover: hover) and (pointer: fine)");
-        const updatePointerMode = () => setCanAutoPlay(pointerQuery.matches);
+        const updatePointerMode = () => {
+            setCanAutoPlay(pointerQuery.matches && navigator.maxTouchPoints === 0);
+        };
         updatePointerMode();
+        window.addEventListener("resize", updatePointerMode);
 
         if (pointerQuery.addEventListener) {
             pointerQuery.addEventListener("change", updatePointerMode);
-            return () => pointerQuery.removeEventListener("change", updatePointerMode);
+            return () => {
+                pointerQuery.removeEventListener("change", updatePointerMode);
+                window.removeEventListener("resize", updatePointerMode);
+            };
         }
 
         pointerQuery.addListener(updatePointerMode);
-        return () => pointerQuery.removeListener(updatePointerMode);
+        return () => {
+            pointerQuery.removeListener(updatePointerMode);
+            window.removeEventListener("resize", updatePointerMode);
+        };
     }, []);
 
     const loadSettings = useCallback(() => {
@@ -291,19 +300,36 @@ const NewArrivals = () => {
         };
     }, [loadNewArrivals, loadSettings]);
 
-    const handleScrollPointerDown = (event) => {
-        if (event.pointerType === "touch") {
-            touchStartRef.current = { x: event.clientX, y: event.clientY };
+    const handleScrollTouchStart = (event) => {
+        const touch = event.touches[0];
+        if (touch) {
+            touchStartRef.current = {
+                x: touch.clientX,
+                y: touch.clientY,
+                lastX: touch.clientX,
+                lastY: touch.clientY
+            };
         }
     };
 
-    const handleScrollPointerUp = (event) => {
+    const handleScrollTouchMove = (event) => {
+        const start = touchStartRef.current;
+        const touch = event.touches[0];
+        if (!start || !touch) return;
+        start.lastX = touch.clientX;
+        start.lastY = touch.clientY;
+    };
+
+    const finishScrollTouch = (touch) => {
         const start = touchStartRef.current;
         touchStartRef.current = null;
         if (!start) return;
 
-        const distance = Math.hypot(event.clientX - start.x, event.clientY - start.y);
-        if (distance < 12) return;
+        const endX = touch ? touch.clientX : start.lastX;
+        const endY = touch ? touch.clientY : start.lastY;
+        const deltaX = Math.abs(endX - start.x);
+        const deltaY = Math.abs(endY - start.y);
+        if (deltaX < 12 || deltaX <= deltaY) return;
 
         suppressClickRef.current = true;
         if (suppressClickTimeoutRef.current) {
@@ -315,8 +341,12 @@ const NewArrivals = () => {
         }, 400);
     };
 
-    const handleScrollPointerCancel = () => {
-        touchStartRef.current = null;
+    const handleScrollTouchEnd = (event) => {
+        finishScrollTouch(event.changedTouches[0]);
+    };
+
+    const handleScrollTouchCancel = (event) => {
+        finishScrollTouch(event.changedTouches[0]);
     };
 
     const handleScrollClickCapture = (event) => {
@@ -667,14 +697,15 @@ const NewArrivals = () => {
 
                     <motion.div 
                         ref={scrollContainerRef} 
-                        className="product-horizontal-scroller flex gap-4 sm:gap-5 lg:gap-6 overflow-x-auto scroll-smooth snap-x snap-mandatory pb-4 hide-scrollbar"
+                        className="product-horizontal-scroller flex gap-4 sm:gap-5 lg:gap-6 overflow-x-auto overflow-y-hidden scroll-smooth snap-x snap-mandatory pb-4 hide-scrollbar"
                         variants={containerVariants}
                         initial="hidden"
                         animate={isVisible ? "visible" : "hidden"}
                         key={`newarrivals-${version}`}
-                        onPointerDown={handleScrollPointerDown}
-                        onPointerUp={handleScrollPointerUp}
-                        onPointerCancel={handleScrollPointerCancel}
+                        onTouchStart={handleScrollTouchStart}
+                        onTouchMove={handleScrollTouchMove}
+                        onTouchEnd={handleScrollTouchEnd}
+                        onTouchCancel={handleScrollTouchCancel}
                         onClickCapture={handleScrollClickCapture}
                     >
                         {newArrivals.map((product) => {
@@ -691,7 +722,7 @@ const NewArrivals = () => {
                                     whileHover="hover"
                                     onHoverStart={() => handleMouseEnter(product.id)}
                                     onHoverEnd={() => handleMouseLeave(product.id)}
-                                    className="product-card min-w-[230px] sm:min-w-[260px] lg:min-w-[300px] snap-start group cursor-pointer overflow-hidden rounded-2xl border border-[#eeeae4] bg-white shadow-[0_8px_28px_rgba(35,29,21,0.08)] transition-shadow hover:shadow-xl"
+                                    className="product-card w-[230px] shrink-0 sm:w-[260px] lg:w-[300px] snap-start group cursor-pointer overflow-hidden rounded-2xl border border-[#eeeae4] bg-white shadow-[0_8px_28px_rgba(35,29,21,0.08)] transition-shadow hover:shadow-xl"
                                     onClick={() => handleProductClick(product.id)}
                                 >
                                     {/* Product Image */}

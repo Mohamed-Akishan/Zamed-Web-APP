@@ -59,16 +59,25 @@ const FeaturedCollection = () => {
 
     useEffect(() => {
         const pointerQuery = window.matchMedia("(hover: hover) and (pointer: fine)");
-        const updatePointerMode = () => setCanAutoPlay(pointerQuery.matches);
+        const updatePointerMode = () => {
+            setCanAutoPlay(pointerQuery.matches && navigator.maxTouchPoints === 0);
+        };
         updatePointerMode();
+        window.addEventListener("resize", updatePointerMode);
 
         if (pointerQuery.addEventListener) {
             pointerQuery.addEventListener("change", updatePointerMode);
-            return () => pointerQuery.removeEventListener("change", updatePointerMode);
+            return () => {
+                pointerQuery.removeEventListener("change", updatePointerMode);
+                window.removeEventListener("resize", updatePointerMode);
+            };
         }
 
         pointerQuery.addListener(updatePointerMode);
-        return () => pointerQuery.removeListener(updatePointerMode);
+        return () => {
+            pointerQuery.removeListener(updatePointerMode);
+            window.removeEventListener("resize", updatePointerMode);
+        };
     }, []);
 
     const loadSettings = useCallback(() => {
@@ -396,19 +405,20 @@ const FeaturedCollection = () => {
         setTimeout(() => setIsTransitioning(false), 500);
     };
 
-    const handleSlidePointerDown = (event) => {
-        if (event.pointerType === "touch") {
-            touchStartRef.current = { x: event.clientX, y: event.clientY };
+    const handleSlideTouchStart = (event) => {
+        const touch = event.touches[0];
+        if (touch) {
+            touchStartRef.current = { x: touch.clientX, y: touch.clientY };
         }
     };
 
-    const handleSlidePointerUp = (event) => {
+    const finishSlideTouch = (touch) => {
         const start = touchStartRef.current;
         touchStartRef.current = null;
-        if (!start || featuredProducts.length <= 1) return;
+        if (!start || !touch || featuredProducts.length <= 1) return;
 
-        const deltaX = event.clientX - start.x;
-        const deltaY = event.clientY - start.y;
+        const deltaX = touch.clientX - start.x;
+        const deltaY = touch.clientY - start.y;
         if (Math.abs(deltaX) < 40 || Math.abs(deltaX) < Math.abs(deltaY) * 1.25) return;
 
         suppressClickRef.current = true;
@@ -425,7 +435,11 @@ const FeaturedCollection = () => {
         ));
     };
 
-    const handleSlidePointerCancel = () => {
+    const handleSlideTouchEnd = (event) => {
+        finishSlideTouch(event.changedTouches[0]);
+    };
+
+    const handleSlideTouchCancel = () => {
         touchStartRef.current = null;
     };
 
@@ -533,14 +547,14 @@ const FeaturedCollection = () => {
                             <>
                                 <button
                                     onClick={goToPrevious}
-                                    className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-3 sm:-translate-x-4 lg:-translate-x-6 z-20 w-10 h-10 sm:w-12 sm:h-12 bg-white/90 backdrop-blur-sm rounded-full shadow-lg hover:bg-white hover:shadow-xl transition-all duration-300 flex items-center justify-center border border-gray-200 group"
+                                    className="featured-carousel-arrow absolute left-0 top-1/2 -translate-y-1/2 -translate-x-3 sm:-translate-x-4 lg:-translate-x-6 z-20 w-10 h-10 sm:w-12 sm:h-12 bg-white/90 backdrop-blur-sm rounded-full shadow-lg hover:bg-white hover:shadow-xl transition-all duration-300 items-center justify-center border border-gray-200 group"
                                     aria-label="Previous product"
                                 >
                                     <ChevronLeft size={20} className="sm:w-6 sm:h-6 text-gray-700 group-hover:scale-110 transition-transform" />
                                 </button>
                                 <button
                                     onClick={goToNext}
-                                    className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-3 sm:translate-x-4 lg:translate-x-6 z-20 w-10 h-10 sm:w-12 sm:h-12 bg-white/90 backdrop-blur-sm rounded-full shadow-lg hover:bg-white hover:shadow-xl transition-all duration-300 flex items-center justify-center border border-gray-200 group"
+                                    className="featured-carousel-arrow absolute right-0 top-1/2 -translate-y-1/2 translate-x-3 sm:translate-x-4 lg:translate-x-6 z-20 w-10 h-10 sm:w-12 sm:h-12 bg-white/90 backdrop-blur-sm rounded-full shadow-lg hover:bg-white hover:shadow-xl transition-all duration-300 items-center justify-center border border-gray-200 group"
                                     aria-label="Next product"
                                 >
                                     <ChevronRight size={20} className="sm:w-6 sm:h-6 text-gray-700 group-hover:scale-110 transition-transform" />
@@ -556,10 +570,10 @@ const FeaturedCollection = () => {
 
                         <div
                             className="overflow-hidden rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.25)] transform perspective-1000"
-                            style={{ touchAction: "pan-y" }}
-                            onPointerDown={handleSlidePointerDown}
-                            onPointerUp={handleSlidePointerUp}
-                            onPointerCancel={handleSlidePointerCancel}
+                            style={{ touchAction: "pan-y pinch-zoom" }}
+                            onTouchStart={handleSlideTouchStart}
+                            onTouchEnd={handleSlideTouchEnd}
+                            onTouchCancel={handleSlideTouchCancel}
                             onClickCapture={handleSlideClickCapture}
                         >
                             <div 

@@ -8,6 +8,16 @@
   overscroll-behavior-x: contain;
 }
 
+.featured-carousel-arrow {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .featured-carousel-arrow {
+    display: flex;
+  }
+}
+
 @media (max-width: 767px) {
   .product-horizontal-scroller {
     scroll-snap-type: x proximity;
