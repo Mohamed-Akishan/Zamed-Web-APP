@@ -14,6 +14,7 @@ const API_URL =
 // ============================================================
 const MAX_RETRIES = 3;
 const BASE_DELAY = 2000;
+const API_TIMEOUT_MS = 12000;
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -30,11 +31,23 @@ const apiRequest = async (endpoint, options = {}, retryCount = 0) => {
         ...(token && { 'Authorization': `Bearer ${token}` }),
         ...options.headers
     };
+    const controller = new AbortController();
+    const externalSignal = options.signal;
+    const abortFromExternalSignal = () => controller.abort(externalSignal.reason);
+
+    if (externalSignal?.aborted) {
+        abortFromExternalSignal();
+    } else {
+        externalSignal?.addEventListener('abort', abortFromExternalSignal, { once: true });
+    }
+
+    const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
     
     try {
         const response = await fetch(`${API_URL}${endpoint}`, {
             ...options,
-            headers
+            headers,
+            signal: controller.signal
         });
         
         // Handle rate limiting (429)
@@ -83,6 +96,13 @@ const apiRequest = async (endpoint, options = {}, retryCount = 0) => {
         return data;
         
     } catch (error) {
+        if (controller.signal.aborted && !externalSignal?.aborted) {
+            const timeoutError = new Error(`Request to ${endpoint} timed out after ${API_TIMEOUT_MS / 1000} seconds`);
+            timeoutError.name = 'TimeoutError';
+            timeoutError.status = 0;
+            throw timeoutError;
+        }
+
         // Handle network errors with retry
         if (error.message?.includes('fetch') || 
             error.message?.includes('Network') ||
@@ -107,6 +127,9 @@ const apiRequest = async (endpoint, options = {}, retryCount = 0) => {
         
         // Re-throw the error
         throw error;
+    } finally {
+        clearTimeout(timeoutId);
+        externalSignal?.removeEventListener('abort', abortFromExternalSignal);
     }
 };
 
@@ -281,18 +304,10 @@ export const dashboardAPI = {
 // UPLOAD APIs
 // ============================================================
 export const uploadAPI = {
-    uploadImage: async (imageData, filename) => {
-        const token = getToken();
-        const response = await fetch(`${API_URL}/upload/image`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-            },
-            body: JSON.stringify({ image: imageData, filename })
-        });
-        return response.json();
-    },
+    uploadImage: (imageData, filename) => apiRequest('/upload/image', {
+        method: 'POST',
+        body: JSON.stringify({ image: imageData, filename })
+    }),
     deleteImage: (filename) => apiRequest(`/upload/image/${filename}`, {
         method: 'DELETE'
     })
@@ -322,7 +337,7 @@ export const couponAPI = {
 // SETTINGS APIs
 // ============================================================
 export const settingsAPI = {
-    getSettings: () => apiRequest('/settings'),
+    getSettings: () => apiRequest('/settings', { cache: 'no-store' }),
     updateSettings: (settings) => apiRequest('/settings', {
         method: 'PUT',
         body: JSON.stringify(settings)

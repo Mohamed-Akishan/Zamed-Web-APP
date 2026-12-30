@@ -8,7 +8,7 @@ import Maintenance from "./Maintenance";
 import { useEffect, useState } from "react";
 
 const UserLayout = () => {
-    const { siteInfo, loading } = useSite();
+    const { siteInfo, loading, error, refreshSiteInfo } = useSite();
     const [isRefreshing, setIsRefreshing] = useState(false);
     const isAdmin = !!localStorage.getItem('admin');
 
@@ -88,6 +88,18 @@ const UserLayout = () => {
         <div className="min-h-screen bg-gray-50 flex flex-col">
             <Topbar />
             <Navbar />
+            {error && (
+                <div role="alert" className="mx-auto mt-3 flex w-full max-w-7xl flex-wrap items-center justify-between gap-3 px-4 text-sm text-amber-800">
+                    <p>Some website settings could not be loaded: {error}</p>
+                    <button
+                        type="button"
+                        onClick={refreshSiteInfo}
+                        className="rounded border border-amber-300 px-3 py-1 font-medium hover:bg-amber-50"
+                    >
+                        Retry
+                    </button>
+                </div>
+            )}
             <main className="flex-grow pt-16">
                 <Outlet />
             </main>

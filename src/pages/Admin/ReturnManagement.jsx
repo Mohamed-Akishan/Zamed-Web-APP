@@ -322,7 +322,7 @@ const ReturnManagement = () => {
                 try {
                     console.log('🔄 Fetching returns from API...');
                     const data = await debouncedFetch(
-                        `${API_URL}/returns/admin`,
+                        `${API_URL}/returns`,
                         { headers: { "Authorization": `Bearer ${token}` } },
                         60000 // Cache for 60 seconds
                     );

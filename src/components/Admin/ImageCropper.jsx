@@ -1,468 +1,554 @@
-// src/components/Admin/ImageCropper.jsx
-import { useState, useRef, useEffect } from 'react';
-import ReactCrop, { centerCrop, makeAspectCrop } from 'react-image-crop';
-import 'react-image-crop/dist/ReactCrop.css';
-import { FiX, FiCheck, FiZoomIn, FiZoomOut, FiRotateCw, FiMove, FiRefreshCw } from 'react-icons/fi';
-import { toast } from 'sonner';
+import { useCallback, useEffect, useRef, useState } from "react";
+import ReactCrop, {
+    centerCrop,
+    convertToPixelCrop,
+    makeAspectCrop
+} from "react-image-crop";
+import "react-image-crop/dist/ReactCrop.css";
+import {
+    FiCheck,
+    FiMove,
+    FiRefreshCw,
+    FiRotateCcw,
+    FiRotateCw,
+    FiX
+} from "react-icons/fi";
+import { toast } from "sonner";
+import {
+    isRemoteHttpImage,
+    loadImageForCanvas
+} from "../../utils/loadImageForCanvas";
 
-const ImageCropper = ({ image, onCropComplete, onClose, aspectRatio = null, cropType = null }) => {
-    const [crop, setCrop] = useState(undefined);
-    const [completedCrop, setCompletedCrop] = useState(null);
+const ASPECT_PRESETS = [
+    { label: "Free", value: null },
+    { label: "1:1 Square", value: 1 },
+    { label: "4:5 Portrait", value: 4 / 5 },
+    { label: "3:4 Portrait", value: 3 / 4 },
+    { label: "9:16 Story", value: 9 / 16 },
+    { label: "16:9 Landscape", value: 16 / 9 }
+];
+
+const getInitialCrop = (imageElement, aspect) => {
+    const width = imageElement.clientWidth;
+    const height = imageElement.clientHeight;
+
+    if (!width || !height) return undefined;
+
+    if (aspect) {
+        return centerCrop(
+            makeAspectCrop({ unit: "%", width: 80 }, aspect, width, height),
+            width,
+            height
+        );
+    }
+
+    return centerCrop(
+        { unit: "%", width: 80, height: 80 },
+        width,
+        height
+    );
+};
+
+const rotateImageToUrl = (imageElement, degrees) => new Promise((resolve, reject) => {
+    const swapsDimensions = degrees % 180 !== 0;
+    const canvas = document.createElement("canvas");
+    canvas.width = swapsDimensions ? imageElement.naturalHeight : imageElement.naturalWidth;
+    canvas.height = swapsDimensions ? imageElement.naturalWidth : imageElement.naturalHeight;
+
+    const context = canvas.getContext("2d");
+    if (!context) {
+        reject(new Error("Image rotation is unavailable in this browser."));
+        return;
+    }
+
+    context.translate(canvas.width / 2, canvas.height / 2);
+    context.rotate((degrees * Math.PI) / 180);
+    context.drawImage(
+        imageElement,
+        -imageElement.naturalWidth / 2,
+        -imageElement.naturalHeight / 2
+    );
+    canvas.toBlob((blob) => {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (!blob) {
+            reject(new Error("Unable to prepare the rotated image."));
+            return;
+        }
+        resolve(URL.createObjectURL(blob));
+    }, "image/png");
+});
+
+const canvasToDataUrl = (canvas) => new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+        if (!blob) {
+            reject(new Error("Unable to create the cropped image."));
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Unable to prepare the cropped image."));
+        reader.readAsDataURL(blob);
+    }, "image/png");
+});
+
+const ImageCropper = ({ image, onCropComplete, onClose }) => {
+    const [displayImage, setDisplayImage] = useState(image);
+    const [crop, setCrop] = useState();
     const [zoom, setZoom] = useState(1);
     const [rotation, setRotation] = useState(0);
+    const [aspect, setAspect] = useState(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
     const [isProcessing, setIsProcessing] = useState(false);
-    const imgRef = useRef(null);
-    const [originalImage, setOriginalImage] = useState(null);
-    const [imgDimensions, setImgDimensions] = useState({ width: 0, height: 0 });
+    const [isRotating, setIsRotating] = useState(false);
+    const imageRef = useRef(null);
+    const originalImageRef = useRef(null);
+    const cropPreviewRef = useRef(null);
+    const rotatedUrlRef = useRef(null);
+    const objectUrlsRef = useRef(new Set());
+    const pendingRevokeUrlsRef = useRef(new Set());
 
     useEffect(() => {
+        let cancelled = false;
         setIsLoading(true);
-        const img = new Image();
-        img.onload = () => {
-            setOriginalImage(img);
+        setLoadError("");
+        setDisplayImage(image);
+        setCrop(undefined);
+        setZoom(1);
+        setRotation(0);
+        setAspect(null);
+
+        loadImageForCanvas(image).then((source) => {
+            if (cancelled) return;
+            originalImageRef.current = source;
             setIsLoading(false);
-        };
-        img.onerror = () => {
-            toast.error("Failed to load image");
+        }).catch((error) => {
+            if (cancelled) return;
+            setLoadError(error.message || "This image could not be opened. Please choose a valid image file.");
             setIsLoading(false);
+        });
+
+        return () => {
+            cancelled = true;
+            originalImageRef.current = null;
+            objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+            objectUrlsRef.current.clear();
+            pendingRevokeUrlsRef.current.clear();
+            rotatedUrlRef.current = null;
         };
-        img.src = image;
     }, [image]);
 
-    const onImageLoad = (e) => {
-        const { naturalWidth, naturalHeight } = e.currentTarget;
-        setImgDimensions({ width: naturalWidth, height: naturalHeight });
-        
-        const defaultCrop = {
-            unit: '%',
-            width: 80,
-            height: 80,
-            x: 10,
-            y: 10,
-        };
-        setCrop(defaultCrop);
-    };
+    const handleImageLoad = (event) => {
+        const loadedImage = event.currentTarget;
+        setCrop(getInitialCrop(loadedImage, aspect));
+        setIsLoading(false);
+        setLoadError("");
 
-    /**
-     * Compress image to reduce size before saving to localStorage
-     * @param {string} base64String - The base64 image string
-     * @param {number} maxWidth - Maximum width of the image
-     * @param {number} quality - JPEG quality (0-1)
-     * @returns {Promise<string>} - Compressed base64 string
-     */
-    const compressImage = (base64String, maxWidth = 1600, quality = 0.9) => {
-        return new Promise((resolve, reject) => {
-            const img = new Image();
-            img.onload = () => {
-                try {
-                    const canvas = document.createElement('canvas');
-                    let width = img.width;
-                    let height = img.height;
-                    
-                    // Resize if too large
-                    if (width > maxWidth) {
-                        height = (height * maxWidth) / width;
-                        width = maxWidth;
-                    }
-                    
-                    canvas.width = width;
-                    canvas.height = height;
-                    const ctx = canvas.getContext('2d');
-                    
-                    // Use better image smoothing
-                    ctx.imageSmoothingEnabled = true;
-                    ctx.imageSmoothingQuality = 'high';
-                    ctx.drawImage(img, 0, 0, width, height);
-                    
-                    // Compress to JPEG with quality
-                    const mimeType =
-                        cropType === 'favicon' ||
-                        cropType === 'logo' ||
-                        cropType === 'footerLogo'
-                            ? 'image/png'
-                            : (
-                                cropType === 'product' ||
-                                cropType === 'productColor'
-                                    ? 'image/webp'
-                                    : 'image/jpeg'
-                            );
-                    const compressed = canvas.toDataURL(mimeType, quality);
-                    resolve(compressed);
-                } catch (error) {
-                    reject(error);
-                }
-            };
-            img.onerror = () => reject(new Error('Failed to load image for compression'));
-            img.src = base64String;
+        pendingRevokeUrlsRef.current.forEach((url) => {
+            URL.revokeObjectURL(url);
+            objectUrlsRef.current.delete(url);
         });
+        pendingRevokeUrlsRef.current.clear();
     };
 
-    const handleCropComplete = async () => {
-        if (!completedCrop || !imgRef.current) {
-            toast.error("Please select a crop area first");
+    const handleAspectChange = (event) => {
+        const selected = event.target.value;
+        const nextAspect = selected === "free" ? null : Number(selected);
+        setAspect(nextAspect);
+        if (imageRef.current) {
+            setCrop(getInitialCrop(imageRef.current, nextAspect));
+        }
+    };
+
+    const handleRotate = async (direction) => {
+        const source = originalImageRef.current;
+        if (!source || isRotating) return;
+
+        const nextRotation = (rotation + direction + 360) % 360;
+        setIsRotating(true);
+
+        try {
+            if (nextRotation === 0) {
+                if (rotatedUrlRef.current) {
+                    pendingRevokeUrlsRef.current.add(rotatedUrlRef.current);
+                }
+                rotatedUrlRef.current = null;
+                setDisplayImage(image);
+            } else {
+                const nextUrl = await rotateImageToUrl(source, nextRotation);
+                if (rotatedUrlRef.current) {
+                    pendingRevokeUrlsRef.current.add(rotatedUrlRef.current);
+                }
+                rotatedUrlRef.current = nextUrl;
+                objectUrlsRef.current.add(nextUrl);
+                setDisplayImage(nextUrl);
+            }
+
+            setRotation(nextRotation);
+            setCrop(undefined);
+        } catch (error) {
+            toast.error(error.message || "Unable to rotate this image.");
+        } finally {
+            setIsRotating(false);
+        }
+    };
+
+    const handleReset = () => {
+        setZoom(1);
+        setAspect(null);
+
+        if (rotation !== 0) {
+            if (rotatedUrlRef.current) {
+                pendingRevokeUrlsRef.current.add(rotatedUrlRef.current);
+            }
+            rotatedUrlRef.current = null;
+            setRotation(0);
+            setCrop(undefined);
+            setDisplayImage(image);
+        } else if (imageRef.current) {
+            setCrop(getInitialCrop(imageRef.current, null));
+        }
+        toast.info("Crop settings reset.");
+    };
+
+    const drawCropPreview = useCallback((nextCrop) => {
+        const previewCanvas = cropPreviewRef.current;
+        const currentImage = imageRef.current;
+        const imageRect = currentImage?.getBoundingClientRect();
+        if (!previewCanvas || !currentImage || !nextCrop || !imageRect?.width || !imageRect?.height) {
+            return;
+        }
+
+        const pixelCrop = convertToPixelCrop(nextCrop, imageRect.width, imageRect.height);
+        const scaleX = currentImage.naturalWidth / imageRect.width;
+        const scaleY = currentImage.naturalHeight / imageRect.height;
+        const sourceX = pixelCrop.x * scaleX;
+        const sourceY = pixelCrop.y * scaleY;
+        const sourceWidth = pixelCrop.width * scaleX;
+        const sourceHeight = pixelCrop.height * scaleY;
+        if (!sourceWidth || !sourceHeight) return;
+
+        const previewScale = Math.min(240 / sourceWidth, 160 / sourceHeight, 1);
+        previewCanvas.width = Math.max(1, Math.round(sourceWidth * previewScale));
+        previewCanvas.height = Math.max(1, Math.round(sourceHeight * previewScale));
+        const context = previewCanvas.getContext("2d");
+        if (!context) return;
+        context.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+        context.drawImage(
+            currentImage,
+            sourceX,
+            sourceY,
+            sourceWidth,
+            sourceHeight,
+            0,
+            0,
+            previewCanvas.width,
+            previewCanvas.height
+        );
+    }, []);
+
+    useEffect(() => {
+        drawCropPreview(crop);
+    }, [crop, displayImage, zoom, rotation, drawCropPreview]);
+
+    const handleApplyCrop = async () => {
+        const currentImage = imageRef.current;
+        const imageRect = currentImage?.getBoundingClientRect();
+        if (!currentImage || !crop || !imageRect?.width || !imageRect?.height) {
+            toast.error("Choose a crop area before applying.");
             return;
         }
 
         setIsProcessing(true);
-
         try {
-            const canvas = document.createElement('canvas');
-            const scaleX = imgRef.current.naturalWidth / imgRef.current.width;
-            const scaleY = imgRef.current.naturalHeight / imgRef.current.height;
-            
-            let cropX = completedCrop.x * scaleX;
-            let cropY = completedCrop.y * scaleY;
-            let cropWidth = completedCrop.width * scaleX;
-            let cropHeight = completedCrop.height * scaleY;
-            
-            canvas.width = cropWidth;
-            canvas.height = cropHeight;
-            const ctx = canvas.getContext('2d');
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            
-            ctx.drawImage(
-                imgRef.current,
-                cropX,
-                cropY,
-                cropWidth,
-                cropHeight,
-                0,
-                0,
-                cropWidth,
-                cropHeight
+            const pixelCrop = convertToPixelCrop(crop, imageRect.width, imageRect.height);
+            const scaleX = currentImage.naturalWidth / imageRect.width;
+            const scaleY = currentImage.naturalHeight / imageRect.height;
+            const sourceX = Math.max(0, Math.floor(pixelCrop.x * scaleX));
+            const sourceY = Math.max(0, Math.floor(pixelCrop.y * scaleY));
+            const sourceWidth = Math.min(
+                currentImage.naturalWidth - sourceX,
+                Math.ceil(pixelCrop.width * scaleX)
             );
-            
-            let croppedImage;
-            
-            if (rotation !== 0) {
-                const rad = rotation * Math.PI / 180;
-                const rotatedCanvas = document.createElement('canvas');
-                rotatedCanvas.width = cropHeight;
-                rotatedCanvas.height = cropWidth;
-                const rotatedCtx = rotatedCanvas.getContext('2d');
-                rotatedCtx.imageSmoothingEnabled = true;
-                rotatedCtx.imageSmoothingQuality = 'high';
-                
-                rotatedCtx.translate(rotatedCanvas.width / 2, rotatedCanvas.height / 2);
-                rotatedCtx.rotate(rad);
-                rotatedCtx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
-                
-                croppedImage = rotatedCanvas.toDataURL(
-                    cropType === "product" ||
-                    cropType === "productColor"
-                        ? "image/webp"
-                        : "image/jpeg",
-                    cropType === "product" ||
-                    cropType === "productColor"
-                        ? 0.98
-                        : 0.95
-                );
-            } else {
-                croppedImage = canvas.toDataURL(
-                    cropType === "product" ||
-                    cropType === "productColor"
-                        ? "image/webp"
-                        : "image/jpeg",
-                    cropType === "product" ||
-                    cropType === "productColor"
-                        ? 0.98
-                        : 0.95
-                );
-            }
-            
-            // COMPRESS THE IMAGE before saving to avoid localStorage quota exceeded
-            toast.loading("Compressing image...", { id: "compress" });
-            
-            // Determine compression settings based on image type
-            let maxWidth = 1600;
-            let quality = 0.9;
+            const sourceHeight = Math.min(
+                currentImage.naturalHeight - sourceY,
+                Math.ceil(pixelCrop.height * scaleY)
+            );
 
-            if (cropType === 'favicon' || cropWidth < 100 || cropHeight < 100) {
-                maxWidth = 256;
-                quality = 0.95;
-            } else if (cropType === 'logo' || cropType === 'footerLogo') {
-                maxWidth = 800;
-                quality = 0.95;
-            } else if (
-                cropType === 'heroImage' ||
-                cropType === 'slide' ||
-                (typeof cropType === 'string' && cropType.startsWith('slide_'))
-            ) {
-                maxWidth = 3840;
-                quality = 0.95;
+            if (!sourceWidth || !sourceHeight || sourceWidth > 32767 || sourceHeight > 32767) {
+                throw new Error("The selected crop is too large for this browser to process.");
             }
-            
-            const compressedImage = await compressImage(croppedImage, maxWidth, quality);
-            
-            toast.dismiss("compress");
-            
-            // Pass the compressed image back
-            onCropComplete(compressedImage);
-            toast.success(`Image cropped and compressed successfully! (${Math.round(compressedImage.length / 1024)}KB)`);
+
+            const canvas = document.createElement("canvas");
+            canvas.width = sourceWidth;
+            canvas.height = sourceHeight;
+            const context = canvas.getContext("2d", { alpha: true });
+            if (!context) throw new Error("Image cropping is unavailable in this browser.");
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = "high";
+            context.drawImage(
+                currentImage,
+                sourceX,
+                sourceY,
+                sourceWidth,
+                sourceHeight,
+                0,
+                0,
+                sourceWidth,
+                sourceHeight
+            );
+
+            let croppedImage;
+            try {
+                croppedImage = await canvasToDataUrl(canvas);
+            } finally {
+                canvas.width = 0;
+                canvas.height = 0;
+            }
+            onCropComplete(croppedImage);
+            toast.success("Crop applied. Preparing image for upload.");
             onClose();
-            
         } catch (error) {
             console.error("Crop error:", error);
-            toast.error("Failed to crop image. Please try again.");
+            toast.error(error.message || "Failed to crop image. Please try again.");
         } finally {
             setIsProcessing(false);
         }
     };
 
-    const handleZoomIn = () => {
-        setZoom(prev => Math.min(prev + 0.1, 3));
-    };
-
-    const handleZoomOut = () => {
-        setZoom(prev => Math.max(prev - 0.1, 0.5));
-    };
-
-    const handleRotate = () => {
-        setRotation(prev => (prev + 90) % 360);
-        setCrop(undefined);
-        setTimeout(() => {
-            if (imgRef.current) {
-                const defaultCrop = {
-                    unit: '%',
-                    width: 80,
-                    height: 80,
-                    x: 10,
-                    y: 10,
-                };
-                setCrop(defaultCrop);
-            }
-        }, 100);
-    };
-
-    const handleReset = () => {
-        setZoom(1);
-        setRotation(0);
-        setCrop(undefined);
-        setTimeout(() => {
-            if (imgRef.current) {
-                const defaultCrop = {
-                    unit: '%',
-                    width: 80,
-                    height: 80,
-                    x: 10,
-                    y: 10,
-                };
-                setCrop(defaultCrop);
-            }
-        }, 100);
-        toast.info("Reset to original");
-    };
-
     const handleSkipCrop = () => {
-        // Still compress even when skipping crop
-        toast.loading("Compressing image...", { id: "compress" });
-
-        // Use the same type-based sizing as the crop path so skipped
-        // uploads (logo/favicon/heroImage/slide) get sized correctly too.
-        let maxWidth = 1600;
-        let quality = 0.9;
-
-        if (cropType === 'favicon') {
-            maxWidth = 256;
-            quality = 0.95;
-        } else if (cropType === 'logo' || cropType === 'footerLogo') {
-            maxWidth = 800;
-            quality = 0.95;
-        } else if (
-            cropType === 'heroImage' ||
-            cropType === 'slide' ||
-            (typeof cropType === 'string' && cropType.startsWith('slide_'))
-        ) {
-            maxWidth = 3840;
-            quality = 0.95;
-        }
-
-        compressImage(image, maxWidth, quality)
-            .then(compressed => {
-                toast.dismiss("compress");
-                onCropComplete(compressed);
-                toast.success(`Image compressed successfully! (${Math.round(compressed.length / 1024)}KB)`);
-                onClose();
-            })
-            .catch(() => {
-                toast.dismiss("compress");
-                onCropComplete(image);
-                toast.warning("Using original image (compression failed)");
-                onClose();
-            });
-    };
-
-    const getAspectRatioText = () => {
-        if (!imgDimensions.width || !imgDimensions.height) return "Free cropping";
-        return `${imgDimensions.width} x ${imgDimensions.height} px (Free crop)`;
+        if (isProcessing) return;
+        onCropComplete(image);
+        onClose();
     };
 
     if (isLoading) {
         return (
-            <div className="fixed inset-0 bg-black bg-opacity-90 flex items-center justify-center z-[10000]" style={{ zIndex: 99999 }}>
-                <div className="bg-white rounded-lg p-8 text-center">
-                    <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-                    <p className="text-gray-600">Loading image...</p>
+            <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/90 p-4">
+                <div className="rounded-xl bg-white p-8 text-center">
+                    <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-b-2 border-blue-600" />
+                    <p className="text-gray-700">Preparing image...</p>
+                </div>
+            </div>
+        );
+    }
+
+    if (loadError) {
+        return (
+            <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/90 p-4">
+                <div className="max-w-md rounded-xl bg-white p-6 text-center">
+                    <p className="mb-5 text-gray-700">{loadError}</p>
+                    <button onClick={onClose} className="rounded-lg bg-gray-800 px-5 py-2 text-white">
+                        Close
+                    </button>
                 </div>
             </div>
         );
     }
 
     return (
-        <div className="fixed inset-0 bg-black bg-opacity-95 flex items-center justify-center z-[10000]" style={{ zIndex: 99999 }}>
-            <div className="bg-white rounded-xl shadow-2xl max-w-6xl w-full max-h-[95vh] overflow-hidden flex flex-col">
-                {/* Header */}
-                <div className="flex justify-between items-center p-5 border-b bg-gradient-to-r from-blue-50 to-purple-50">
+        <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-black/90 p-2 sm:p-4">
+            <style>{`
+                @media (pointer: coarse) {
+                            .zamed-image-crop .ord-n,
+                            .zamed-image-crop .ord-e,
+                            .zamed-image-crop .ord-s,
+                            .zamed-image-crop .ord-w { display: block; }
+                }
+            `}</style>
+            <section className="flex h-[94dvh] max-h-[94dvh] w-full max-w-6xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+                <header className="flex shrink-0 items-center justify-between border-b px-4 py-3 sm:px-6">
                     <div>
-                        <h2 className="text-2xl font-bold text-gray-800">Crop Image</h2>
-                        <p className="text-sm text-gray-600 mt-1">
-                            {getAspectRatioText()} | Drag corners to select any area
+                        <h2 className="text-lg font-bold text-gray-900 sm:text-xl">Crop image</h2>
+                        <p className="text-xs text-gray-500 sm:text-sm">
+                            Drag the crop area to move it. Use its edges or corners to resize.
                         </p>
                     </div>
-                    <button 
-                        onClick={onClose} 
-                        className="text-gray-500 hover:text-gray-700 p-2 hover:bg-gray-200 rounded-full transition-all duration-200"
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        aria-label="Close image cropper"
+                        className="rounded-full p-2 text-gray-500 hover:bg-gray-100 hover:text-gray-900"
                     >
-                        <FiX size={24} />
+                        <FiX size={22} />
                     </button>
-                </div>
+                </header>
 
-                {/* Toolbar */}
-                <div className="flex flex-wrap justify-center gap-3 p-4 border-b bg-gray-100">
-                    <button
-                        onClick={handleZoomIn}
-                        className="flex items-center gap-2 px-4 py-2 bg-white border-2 border-gray-300 rounded-lg hover:bg-blue-50 hover:border-blue-400 transition-all duration-200 font-medium shadow-sm"
-                        title="Zoom In"
-                    >
-                        <FiZoomIn size={18} /> <span>Zoom In</span>
-                    </button>
-                    <button
-                        onClick={handleZoomOut}
-                        className="flex items-center gap-2 px-4 py-2 bg-white border-2 border-gray-300 rounded-lg hover:bg-blue-50 hover:border-blue-400 transition-all duration-200 font-medium shadow-sm"
-                        title="Zoom Out"
-                    >
-                        <FiZoomOut size={18} /> <span>Zoom Out</span>
-                    </button>
-                    <button
-                        onClick={handleRotate}
-                        className="flex items-center gap-2 px-4 py-2 bg-white border-2 border-gray-300 rounded-lg hover:bg-blue-50 hover:border-blue-400 transition-all duration-200 font-medium shadow-sm"
-                        title="Rotate 90°"
-                    >
-                        <FiRotateCw size={18} /> <span>Rotate</span>
-                    </button>
-                    <button
-                        onClick={handleReset}
-                        className="flex items-center gap-2 px-4 py-2 bg-white border-2 border-gray-300 rounded-lg hover:bg-yellow-50 hover:border-yellow-400 transition-all duration-200 font-medium shadow-sm"
-                        title="Reset All"
-                    >
-                        <FiRefreshCw size={18} /> <span>Reset</span>
-                    </button>
-                </div>
-
-                {/* Zoom Level Indicator */}
-                <div className="px-5 pt-3 pb-2 text-sm text-gray-600 bg-gray-50 border-b flex justify-between items-center">
-                    <div className="flex gap-4">
-                        <span>🔍 Zoom: <strong>{Math.round(zoom * 100)}%</strong></span>
-                        <span>🔄 Rotation: <strong>{rotation}°</strong></span>
-                    </div>
-                    <div className="text-xs text-gray-500">
-                        💡 Tip: Click and drag inside the crop area to move it
-                    </div>
-                </div>
-
-                {/* Crop Area */}
-                <div className="flex-1 overflow-auto p-6 flex justify-center items-center min-h-[450px] bg-gray-100">
-                    <div 
-                        style={{ 
-                            transform: `scale(${zoom})`, 
-                            transition: 'transform 0.2s ease',
-                            transformOrigin: 'center center',
-                            display: 'inline-block'
-                        }}
-                        className="shadow-lg rounded-lg"
-                    >
-                        <ReactCrop
-                            crop={crop}
-                            onChange={(_, percentCrop) => setCrop(percentCrop)}
-                            onComplete={(c) => setCompletedCrop(c)}
-                            aspect={aspectRatio || undefined}
-                            circularCrop={false}
-                            keepSelection={true}
-                            minWidth={50}
-                            minHeight={50}
-                            ruleOfThirds={true}
-                            className="max-w-full"
+                <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-b bg-gray-50 p-3">
+                    <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                        Aspect ratio
+                        <select
+                            value={aspect ?? "free"}
+                            onChange={handleAspectChange}
+                            className="rounded-md border border-gray-300 bg-white px-3 py-2"
                         >
-                            <img
-                                ref={imgRef}
-                                src={image}
-                                alt="Crop preview"
-                                onLoad={onImageLoad}
-                                style={{
-                                    maxWidth: '100%',
-                                    maxHeight: '500px',
-                                    width: 'auto',
-                                    height: 'auto',
-                                    objectFit: 'contain'
-                                }}
-                                className="cursor-crosshair rounded-lg"
-                            />
-                        </ReactCrop>
+                            {ASPECT_PRESETS.map((preset) => (
+                                <option
+                                    key={preset.label}
+                                    value={preset.value ?? "free"}
+                                >
+                                    {preset.label}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+
+                    <div className="flex min-w-[220px] items-center gap-2 rounded-md border border-gray-200 bg-white px-3 py-1.5">
+                        <span className="text-xs text-gray-600">Zoom</span>
+                        <input
+                            type="range"
+                            min="0.5"
+                            max="3"
+                            step="0.05"
+                            value={zoom}
+                            onChange={(event) => setZoom(Number(event.target.value))}
+                            aria-label="Zoom image"
+                            className="min-w-0 flex-1 accent-blue-600"
+                        />
+                        <span className="w-10 text-right text-xs tabular-nums text-gray-600">
+                            {Math.round(zoom * 100)}%
+                        </span>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={() => handleRotate(-90)}
+                        disabled={isRotating}
+                        title="Rotate left"
+                        className="rounded-md border bg-white p-2 text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                    >
+                        <FiRotateCcw size={18} />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => handleRotate(90)}
+                        disabled={isRotating}
+                        title="Rotate right"
+                        className="rounded-md border bg-white p-2 text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                    >
+                        <FiRotateCw size={18} />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleReset}
+                        className="flex items-center gap-2 rounded-md border bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-100"
+                    >
+                        <FiRefreshCw size={16} /> Reset
+                    </button>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-5">
+                    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
+                        <div className="flex min-h-[280px] items-center justify-center overflow-auto rounded-lg bg-gray-900 p-3 sm:min-h-[380px] sm:p-5">
+                            <div
+                                className="inline-block shrink-0 transition-transform duration-150"
+                                style={{ transform: `scale(${zoom})`, transformOrigin: "center" }}
+                            >
+                                <ReactCrop
+                                    crop={crop}
+                                    aspect={aspect || undefined}
+                                    onChange={(_, percentCrop) => setCrop(percentCrop)}
+                                    keepSelection
+                                    minWidth={24}
+                                    minHeight={24}
+                                    ruleOfThirds
+                                    className="zamed-image-crop"
+                                >
+                                    <img
+                                        ref={imageRef}
+                                        crossOrigin={
+                                            isRemoteHttpImage(displayImage)
+                                                ? "anonymous"
+                                                : undefined
+                                        }
+                                        src={displayImage}
+                                        alt="Image crop editing preview"
+                                        onLoad={handleImageLoad}
+                                        onError={() => {
+                                            setLoadError(isRemoteHttpImage(displayImage)
+                                                ? "The remote image could not be loaded. Confirm its host allows anonymous CORS access."
+                                                : "This image could not be displayed.");
+                                            setIsLoading(false);
+                                        }}
+                                        draggable="false"
+                                        style={{ maxHeight: "52vh", maxWidth: "min(78vw, 760px)" }}
+                                        className="block h-auto w-auto select-none object-contain"
+                                    />
+                                </ReactCrop>
+                            </div>
+                        </div>
+
+                        <aside className="grid grid-cols-2 gap-3 lg:grid-cols-1">
+                            <div className="rounded-lg border border-gray-200 p-3">
+                                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                                    Original
+                                </h3>
+                                <img
+                                    src={image}
+                                    alt="Original image"
+                                    className="h-28 w-full rounded bg-gray-100 object-contain"
+                                />
+                                <p className="mt-1 text-center text-xs text-gray-500">
+                                    {originalImageRef.current?.naturalWidth || 0} × {originalImageRef.current?.naturalHeight || 0}px
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-gray-200 p-3">
+                                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                                    Crop preview
+                                </h3>
+                                <div className="flex h-28 items-center justify-center overflow-hidden rounded bg-gray-100">
+                                    {crop?.width ? (
+                                        <canvas
+                                            ref={cropPreviewRef}
+                                            className="max-h-full max-w-full object-contain"
+                                        />
+                                    ) : (
+                                        <span className="text-xs text-gray-400">Select an area</span>
+                                    )}
+                                </div>
+                                <p className="mt-1 text-center text-xs text-gray-500">
+                                    {crop ? "Updates as you adjust the selection" : "No crop selected"}
+                                </p>
+                            </div>
+                        </aside>
                     </div>
                 </div>
 
-                {/* Footer - Action Buttons */}
-                <div className="bg-white border-t p-5 sticky bottom-0">
-                    <div className="flex flex-col gap-3">
-                        {/* Tips Section */}
-                        <div className="text-sm text-gray-600 bg-blue-50 p-3 rounded-lg mb-2">
-                            <p className="flex flex-wrap gap-3">
-                                <span className="font-semibold">💡 Tips:</span>
-                                <span>• Drag corners to resize crop area</span>
-                                <span>• Click & drag inside to move selection</span>
-                                <span>• Use zoom for precise cropping</span>
-                                <span>• Hero images keep up to 4K web quality; smaller assets are optimized automatically</span>
-                            </p>
-                        </div>
-                        
-                        {/* Buttons Section */}
-                        <div className="flex gap-3">
-                            <button
-                                onClick={handleSkipCrop}
-                                disabled={isProcessing}
-                                className="flex-1 px-6 py-3 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-all duration-200 font-semibold text-base shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                                Skip Crop
-                            </button>
-                            <button
-                                onClick={onClose}
-                                disabled={isProcessing}
-                                className="flex-1 px-6 py-3 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-all duration-200 font-semibold text-base shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                onClick={handleCropComplete}
-                                disabled={isProcessing}
-                                className="flex-1 px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-all duration-200 flex items-center justify-center gap-2 font-bold text-base shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                                {isProcessing ? (
-                                    <>
-                                        <div className="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent"></div>
-                                        Processing...
-                                    </>
-                                ) : (
-                                    <>
-                                        <FiCheck size={20} /> Apply Crop
-                                    </>
-                                )}
-                            </button>
-                        </div>
+                <footer className="flex shrink-0 flex-col gap-3 border-t bg-white p-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                    <p className="flex items-center gap-2 text-xs text-gray-500">
+                        <FiMove size={15} />
+                        {rotation}° rotation · Free crop lets width and height adjust independently
+                    </p>
+                    <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                        <button
+                            type="button"
+                            onClick={handleSkipCrop}
+                            disabled={isProcessing || isRotating}
+                            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                        >
+                            Skip crop
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            disabled={isProcessing}
+                            className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleApplyCrop}
+                            disabled={isProcessing || isRotating || !crop}
+                            className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            {isProcessing ? "Applying..." : <><FiCheck size={18} /> Apply crop</>}
+                        </button>
                     </div>
-                </div>
-            </div>
+                </footer>
+            </section>
         </div>
     );
 };

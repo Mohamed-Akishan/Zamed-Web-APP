@@ -15,6 +15,7 @@ import {
 } from "react-icons/fi";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
+import { useSite } from "../context/SiteContext";
 
 const API_URL = (() => {
   const envUrl = import.meta.env.VITE_API_URL?.trim();
@@ -247,11 +248,14 @@ const FacebookIcon = () => (
 
 const Register = () => {
   const navigate = useNavigate();
+  const { siteInfo } = useSite();
 
   const [auth, setAuth] = useState(DEFAULT_AUTH);
   const [assets, setAssets] = useState({
     logo: null,
     background: null,
+    sideImage: null,
+    promoImage: null,
   });
 
   const [formData, setFormData] = useState({
@@ -292,23 +296,32 @@ const Register = () => {
 
   const passwordLabels = ["Very weak", "Weak", "Fair", "Good", "Strong"];
 
-  const loadAuthSettings = async () => {
-    try {
+  useEffect(() => {
+    let active = true;
+
+    const loadAuthSettings = async () => {
+      try {
       const siteSettings = JSON.parse(
         localStorage.getItem("site_settings") || "{}"
       );
-      const siteInfo = JSON.parse(localStorage.getItem("site_info") || "{}");
+      const cachedSiteInfo = JSON.parse(localStorage.getItem("site_info") || "{}");
       const siteImages = JSON.parse(
         localStorage.getItem("site_images") || "{}"
       );
-      const authSettings = siteInfo.authSettings || {};
+      const publicSettings = siteInfo;
+      const authSettings = {
+        ...(cachedSiteInfo.authSettings || {}),
+        ...(publicSettings.authSettings || {})
+      };
 
       const merged = {
         ...DEFAULT_AUTH,
         ...siteSettings,
+        ...cachedSiteInfo,
+        ...publicSettings,
         ...authSettings,
         siteName:
-          siteInfo.siteName ||
+          publicSettings.siteName ||
           siteSettings.siteName ||
           DEFAULT_AUTH.siteName,
         primaryFont:
@@ -328,54 +341,76 @@ const Register = () => {
       };
 
       const logoId =
-        siteInfo.logoId || siteSettings.logoId || siteImages.logoId;
+        publicSettings.logoId || cachedSiteInfo.logoId ||
+        siteSettings.logoId || siteImages.logoId;
 
       const backgroundId =
+        publicSettings.registerBackgroundId ||
         authSettings.registerBackgroundId ||
-        siteInfo.registerBackgroundId ||
         siteSettings.registerBackgroundId ||
         siteImages.registerBackgroundId;
 
-      const [logoFromDb, backgroundFromDb] = await Promise.all([
-        getStoredImage(logoId),
-        getStoredImage(backgroundId),
+      const sideImageId =
+        publicSettings.authSideImageId || authSettings.authSideImageId ||
+        siteSettings.authSideImageId || siteImages.authSideImageId;
+      const promoImageId =
+        publicSettings.registerPromoImageId || authSettings.registerPromoImageId ||
+        siteSettings.registerPromoImageId || siteImages.registerPromoImageId;
+      const [logoFromDb, backgroundFromDb, sideImageFromDb, promoImageFromDb] = await Promise.all([
+        publicSettings.logo || cachedSiteInfo.logo ? null : getStoredImage(logoId),
+        publicSettings.registerBackground || authSettings.registerBackground
+          ? null
+          : getStoredImage(backgroundId),
+        publicSettings.authSideImage || authSettings.authSideImage
+          ? null
+          : getStoredImage(sideImageId),
+        publicSettings.registerPromoImage || authSettings.registerPromoImage
+          ? null
+          : getStoredImage(promoImageId),
       ]);
 
-      setAuth(merged);
-      setAssets({
-        logo: logoFromDb || siteImages.logo || null,
-        background:
-          backgroundFromDb ||
-          siteImages.registerBackground ||
-          authSettings.registerBackground ||
-          null,
-      });
-    } catch (error) {
-      console.warn("Could not load register settings:", error);
-    }
-  };
-
-  useEffect(() => {
-    loadAuthSettings();
-
-    const refresh = () => {
-      loadAuthSettings();
+      if (active) {
+        setAuth(merged);
+        setAssets({
+          logo: publicSettings.logo || cachedSiteInfo.logo || siteImages.logo || logoFromDb || null,
+          background:
+            publicSettings.registerBackground ||
+            authSettings.registerBackground ||
+            cachedSiteInfo.registerBackground ||
+            siteImages.registerBackground ||
+            backgroundFromDb ||
+            null,
+          sideImage:
+            publicSettings.authSideImage ||
+            authSettings.authSideImage ||
+            cachedSiteInfo.authSideImage ||
+            siteImages.authSideImage ||
+            sideImageFromDb ||
+            null,
+          promoImage:
+            publicSettings.registerPromoImage ||
+            authSettings.registerPromoImage ||
+            cachedSiteInfo.registerPromoImage ||
+            siteImages.registerPromoImage ||
+            promoImageFromDb ||
+            null,
+        });
+      }
+      } catch (error) {
+        console.warn("Could not load register settings:", error);
+      }
     };
 
-    window.addEventListener("authSettingsUpdated", refresh);
-    window.addEventListener("siteImagesUpdated", refresh);
-    window.addEventListener("settingsSaved", refresh);
-    window.addEventListener("storage", refresh);
-
+    loadAuthSettings();
     return () => {
-      window.removeEventListener("authSettingsUpdated", refresh);
-      window.removeEventListener("siteImagesUpdated", refresh);
-      window.removeEventListener("settingsSaved", refresh);
-      window.removeEventListener("storage", refresh);
+      active = false;
+    };
+  }, [siteInfo]);
+
+  useEffect(() => () => {
       if (submitTimeoutRef.current) {
         clearTimeout(submitTimeoutRef.current);
       }
-    };
   }, []);
 
   const setField = (field, value) => {
@@ -602,7 +637,7 @@ const Register = () => {
       <div className="absolute inset-0 bg-gradient-to-r from-white/[0.01] via-transparent to-black/[0.02]" />
 
       <div className="relative z-10 mx-auto flex min-h-screen max-w-[1720px] items-center justify-end px-3 py-4 sm:px-6 sm:py-6 lg:px-10 xl:px-16">
-        {!assets.background && (
+        {(!assets.background || assets.sideImage || assets.promoImage) && (
           <motion.div
             initial={{ opacity: 0, x: -30 }}
             animate={{ opacity: 1, x: 0 }}
@@ -645,6 +680,13 @@ const Register = () => {
             <p className="mt-5 max-w-md text-base leading-7 text-[#66594e]">
               {auth.registerPromoText}
             </p>
+            {assets.sideImage && (
+              <img
+                src={assets.sideImage}
+                alt=""
+                className="mt-6 max-h-52 max-w-sm rounded-2xl object-cover shadow-xl"
+              />
+            )}
           </motion.div>
         )}
 
@@ -662,6 +704,14 @@ const Register = () => {
             className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full opacity-10 blur-3xl"
             style={{ background: auth.authPrimaryColor }}
           />
+
+          {assets.promoImage && (
+            <img
+              src={assets.promoImage}
+              alt={`${auth.siteName} registration promotion`}
+              className="relative z-10 mb-5 h-32 w-full rounded-xl object-cover"
+            />
+          )}
 
           <div className="relative z-10">
             <div className="mb-6 flex items-center justify-between gap-4">

@@ -12,6 +12,8 @@ import {
 } from "react-icons/fi";
 import { toast } from "sonner";
 import ImageCropper from "../../components/Admin/ImageCropper";
+import { updateFavicon } from "../../services/faviconService";
+import { loadImageForCanvas } from "../../utils/loadImageForCanvas";
 
 const API_URL =
   import.meta.env.VITE_API_URL ||
@@ -22,9 +24,9 @@ const API_URL =
       ? 'https://zamed-backend-1.onrender.com/api'
       : 'https://zamed-backend-1.onrender.com/api');
 
+const API_TIMEOUT_MS = 15000;
+const IMAGE_UPLOAD_TIMEOUT_MS = 30000;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
-const isRemoteImage = (value) =>
-    typeof value === 'string' && /^https?:\/\//i.test(value);
 
 const IMAGE_TYPES = [
     'logo',
@@ -280,36 +282,37 @@ const Settings = () => {
     // ============================================================
     // COMPRESS IMAGE HELPER
     // ============================================================
-    const compressImage = (base64String, maxWidth = 4096, quality = 0.94, preferredMimeType = null) => {
-        return new Promise((resolve, reject) => {
-            const img = new Image();
-            img.onload = () => {
-                try {
-                    const sourceWidth = img.naturalWidth || img.width;
-                    const sourceHeight = img.naturalHeight || img.height;
-                    const width = Math.min(sourceWidth, maxWidth);
-                    const ratio = width / sourceWidth;
-                    const height = Math.max(1, Math.round(sourceHeight * ratio));
-                    const canvas = document.createElement('canvas');
-                    canvas.width = width;
-                    canvas.height = height;
-                    const ctx = canvas.getContext('2d', { alpha: preferredMimeType === 'image/png' });
-                    if (!ctx) { reject(new Error('Canvas is unavailable.')); return; }
-                    ctx.imageSmoothingEnabled = true;
-                    ctx.imageSmoothingQuality = 'high';
-                    const sourceIsTransparent = base64String.startsWith('data:image/png') || base64String.startsWith('data:image/webp');
-                    const mimeType = preferredMimeType || (sourceIsTransparent ? 'image/png' : 'image/jpeg');
-                    if (mimeType === 'image/jpeg') {
-                        ctx.fillStyle = '#ffffff';
-                        ctx.fillRect(0, 0, width, height);
-                    }
-                    ctx.drawImage(img, 0, 0, sourceWidth, sourceHeight, 0, 0, width, height);
-                    resolve(canvas.toDataURL(mimeType, quality));
-                } catch (error) { reject(error); }
-            };
-            img.onerror = () => reject(new Error('Failed to load image for processing.'));
-            img.src = base64String;
-        });
+    const compressImage = async (imageSource, maxWidth = 4096, quality = 0.94, preferredMimeType = null) => {
+        const img = await loadImageForCanvas(imageSource);
+        const sourceWidth = img.naturalWidth || img.width;
+        const sourceHeight = img.naturalHeight || img.height;
+        const width = Math.min(sourceWidth, maxWidth);
+        const ratio = width / sourceWidth;
+        const height = Math.max(1, Math.round(sourceHeight * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const sourceIsTransparent = imageSource.startsWith('data:image/png') || imageSource.startsWith('data:image/webp');
+        const mimeType =
+            sourceIsTransparent && preferredMimeType === 'image/jpeg'
+                ? 'image/png'
+                : preferredMimeType || (sourceIsTransparent ? 'image/png' : 'image/jpeg');
+
+        try {
+            const ctx = canvas.getContext('2d', { alpha: mimeType !== 'image/jpeg' });
+            if (!ctx) throw new Error('Canvas is unavailable.');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            if (mimeType === 'image/jpeg') {
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, width, height);
+            }
+            ctx.drawImage(img, 0, 0, sourceWidth, sourceHeight, 0, 0, width, height);
+            return canvas.toDataURL(mimeType, quality);
+        } finally {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
     };
 
     const getCompressionSettings = (type) => {
@@ -359,6 +362,7 @@ const Settings = () => {
             const response = await fetch(`${API_URL}/uploads/image`, {
                 method: 'POST',
                 headers: { Authorization: `Bearer ${token}` },
+                signal: AbortSignal.timeout(IMAGE_UPLOAD_TIMEOUT_MS),
                 body
             });
             const result = await response.json().catch(() => ({}));
@@ -392,6 +396,7 @@ const Settings = () => {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${token}`
                 },
+                signal: AbortSignal.timeout(API_TIMEOUT_MS),
                 body: JSON.stringify({ publicId })
             });
             const result = await response.json().catch(() => ({}));
@@ -405,32 +410,92 @@ const Settings = () => {
         }
     };
 
+    const saveSettingsToServer = async (settingsToSave, clearFields = []) => {
+        const token = getToken();
+        if (!token) {
+            throw new Error('Your admin session has expired. Please sign in again.');
+        }
+
+        const authSettings = Object.fromEntries(
+            Object.entries(settingsToSave).filter(([key]) =>
+                key.startsWith('auth') || key.startsWith('login') || key.startsWith('register')
+            )
+        );
+        const backendData = {
+            ...settingsToSave,
+            socialLinks: {
+                ...(settingsToSave.socialLinks || {}),
+                facebook: settingsToSave.facebookUrl,
+                instagram: settingsToSave.instagramUrl,
+                twitter: settingsToSave.twitterUrl,
+                youtube: settingsToSave.youtubeUrl,
+                linkedin: settingsToSave.linkedinUrl
+            },
+            fontSettings: {
+                ...(settingsToSave.fontSettings || {}),
+                primaryFont: settingsToSave.primaryFont,
+                headingFont: settingsToSave.headingFont,
+                bodyFont: settingsToSave.bodyFont,
+                fontScale: settingsToSave.fontScale
+            },
+            authSettings: {
+                ...(settingsToSave.authSettings || {}),
+                ...authSettings
+            }
+        };
+
+        try {
+            const response = await fetch(`${API_URL}/settings`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`
+                },
+                cache: 'no-store',
+                signal: AbortSignal.timeout(API_TIMEOUT_MS),
+                body: JSON.stringify({
+                    ...backendData,
+                    ...(clearFields.length > 0 ? { clearFields } : {})
+                })
+            });
+            const result = await response.json().catch(() => ({}));
+
+            if (!response.ok || !result.success || !result.settings) {
+                throw new Error(result.message || 'Website settings were not saved.');
+            }
+
+            setBackendAvailable(true);
+            return result.settings;
+        } catch (error) {
+            setBackendAvailable(false);
+            throw error;
+        }
+    };
+
+    const verifyPublicSettings = async (isConfirmed, label) => {
+        const response = await fetch(
+            `${API_URL}/settings?verify=${encodeURIComponent(String(Date.now()))}`,
+            {
+                cache: 'no-store',
+                headers: { Accept: 'application/json' },
+                signal: AbortSignal.timeout(API_TIMEOUT_MS)
+            }
+        );
+        const result = await response.json().catch(() => ({}));
+        const publicSettings = result.settings || result.data?.settings || result.data;
+
+        if (!response.ok || !result.success || !isConfirmed(publicSettings)) {
+            throw new Error(`The public settings API did not confirm the saved ${label}.`);
+        }
+
+        return publicSettings;
+    };
+
     // ============================================================
     // UPDATE FAVICON IN BROWSER
     // ============================================================
-    const updateFaviconInBrowser = (faviconUrl) => {
-        if (!faviconUrl) return;
-        try {
-            let link = document.querySelector("link[rel*='icon']");
-            if (!link) {
-                link = document.createElement('link');
-                link.rel = 'shortcut icon';
-                document.head.appendChild(link);
-            }
-            link.type = faviconUrl.startsWith('data:image/png') ? 'image/png' : 'image/x-icon';
-            link.href = faviconUrl;
-            let appleLink = document.querySelector("link[rel='apple-touch-icon']");
-            if (!appleLink) {
-                appleLink = document.createElement('link');
-                appleLink.rel = 'apple-touch-icon';
-                document.head.appendChild(appleLink);
-            }
-            appleLink.href = faviconUrl;
-            console.log('✅ Favicon updated in browser');
-        } catch (error) {
-            console.error('Error updating favicon:', error);
-        }
-    };
+    const updateFaviconInBrowser = (currentSettings) =>
+        updateFavicon(currentSettings.favicon, currentSettings.updatedAt || currentSettings.faviconId);
 
     // ============================================================
     // SAVE TO LOCAL STORAGE (Cloudinary URLs)
@@ -533,7 +598,7 @@ const Settings = () => {
             }))
         };
 
-        // Save to localStorage
+        // Cache the server-confirmed settings for components that still read legacy keys.
         localStorage.setItem('site_info', JSON.stringify(siteInfoData));
         localStorage.setItem('site_settings', JSON.stringify(current));
         
@@ -576,13 +641,9 @@ const Settings = () => {
         };
         localStorage.setItem('site_images', JSON.stringify(imageManifest));
 
-        // Update favicon
-        if (current.favicon) {
-            updateFaviconInBrowser(current.favicon);
-        }
+        updateFaviconInBrowser(current);
 
         // Dispatch events
-        window.dispatchEvent(new Event('storage'));
         window.dispatchEvent(new CustomEvent('settingsSaved', { detail: current }));
         window.dispatchEvent(new CustomEvent('siteInfoUpdated', { detail: siteInfoData }));
         window.dispatchEvent(new CustomEvent('siteImagesUpdated', { detail: imageManifest }));
@@ -599,8 +660,19 @@ const Settings = () => {
             }));
         }
 
-        console.log('✅ Settings saved with Cloudinary URLs');
+        console.info('Server-confirmed settings cached locally.');
         return true;
+    };
+
+    const cacheSettingsLocally = async (settingsToCache) => {
+        try {
+            await saveToLocalStorage(settingsToCache);
+            return true;
+        } catch (error) {
+            console.warn('Settings saved on the server, but browser cache update failed:', error);
+            window.dispatchEvent(new CustomEvent('settingsSaved', { detail: settingsToCache }));
+            return false;
+        }
     };
 
     // ============================================================
@@ -609,67 +681,107 @@ const Settings = () => {
     const loadSettings = async () => {
         setLoading(true);
         setError(null);
+        let loadedFromServer = false;
 
         try {
             const savedSiteInfo = JSON.parse(localStorage.getItem('site_info') || '{}');
             const savedSettings = JSON.parse(localStorage.getItem('site_settings') || '{}');
             const savedImages = JSON.parse(localStorage.getItem('site_images') || '{}');
+            const cachedSettings = {
+                ...savedSettings,
+                ...savedSiteInfo,
+                ...(savedSiteInfo.authSettings || {})
+            };
 
             let backendSettings = {};
             try {
-                const response = await fetch(`${API_URL}/settings`);
-                if (response.ok) {
-                    const result = await response.json();
-                    backendSettings = result.settings || result.data || result || {};
-                    setBackendAvailable(true);
+                const response = await fetch(`${API_URL}/settings`, {
+                    cache: 'no-store',
+                    signal: AbortSignal.timeout(API_TIMEOUT_MS)
+                });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || `Settings request failed (${response.status})`);
                 }
+
+                backendSettings = result.settings || result.data?.settings || result.data || {};
+                loadedFromServer = true;
+                setBackendAvailable(true);
             } catch (backendError) {
                 console.warn('Backend settings load failed:', backendError.message);
                 setBackendAvailable(false);
             }
 
-            // Merge all settings
             const mergedSettings = {
                 ...settings,
-                ...savedSettings,
-                ...savedSiteInfo,
-                ...(savedSiteInfo.authSettings || {}),
+                ...cachedSettings,
                 ...backendSettings,
-                ...(backendSettings.authSettings || {}),
-                // Cloudinary URLs
-                logo: savedSiteInfo.logo || savedImages.logo || savedSettings.logo || null,
-                logoId: savedSiteInfo.logoId || savedImages.logoId || savedSettings.logoId || null,
-                footerLogo: savedSiteInfo.footerLogo || savedImages.footerLogo || savedSettings.footerLogo || null,
-                footerLogoId: savedSiteInfo.footerLogoId || savedImages.footerLogoId || savedSettings.footerLogoId || null,
-                favicon: savedSiteInfo.favicon || savedImages.favicon || savedSettings.favicon || null,
-                faviconId: savedSiteInfo.faviconId || savedImages.faviconId || savedSettings.faviconId || null,
-                loginBackground: savedSiteInfo.loginBackground || savedImages.loginBackground || null,
-                loginBackgroundId: savedSiteInfo.loginBackgroundId || savedImages.loginBackgroundId || null,
-                registerBackground: savedSiteInfo.registerBackground || savedImages.registerBackground || null,
-                registerBackgroundId: savedSiteInfo.registerBackgroundId || savedImages.registerBackgroundId || null,
-                authSideImage: savedSiteInfo.authSideImage || savedImages.authSideImage || null,
-                authSideImageId: savedSiteInfo.authSideImageId || savedImages.authSideImageId || null,
-                loginPromoImage: savedSiteInfo.loginPromoImage || savedImages.loginPromoImage || null,
-                loginPromoImageId: savedSiteInfo.loginPromoImageId || savedImages.loginPromoImageId || null,
-                registerPromoImage: savedSiteInfo.registerPromoImage || savedImages.registerPromoImage || null,
-                registerPromoImageId: savedSiteInfo.registerPromoImageId || savedImages.registerPromoImageId || null,
-                genderMenBackground: savedSiteInfo.genderMenBackground || savedImages.genderMenBackground || null,
-                genderMenBackgroundId: savedSiteInfo.genderMenBackgroundId || savedImages.genderMenBackgroundId || null,
-                genderWomenBackground: savedSiteInfo.genderWomenBackground || savedImages.genderWomenBackground || null,
-                genderWomenBackgroundId: savedSiteInfo.genderWomenBackgroundId || savedImages.genderWomenBackgroundId || null,
-                genderKidsBackground: savedSiteInfo.genderKidsBackground || savedImages.genderKidsBackground || null,
-                genderKidsBackgroundId: savedSiteInfo.genderKidsBackgroundId || savedImages.genderKidsBackgroundId || null,
-                genderMenOverlayOpacity: savedSiteInfo.genderMenOverlayOpacity || 40,
-                genderWomenOverlayOpacity: savedSiteInfo.genderWomenOverlayOpacity || 40,
-                genderKidsOverlayOpacity: savedSiteInfo.genderKidsOverlayOpacity || 40,
-                genderMenTextColor: savedSiteInfo.genderMenTextColor || "#ffffff",
-                genderWomenTextColor: savedSiteInfo.genderWomenTextColor || "#ffffff",
-                genderKidsTextColor: savedSiteInfo.genderKidsTextColor || "#ffffff",
-                genderMenAccentColor: savedSiteInfo.genderMenAccentColor || "#B9853F",
-                genderWomenAccentColor: savedSiteInfo.genderWomenAccentColor || "#C57887",
-                genderKidsAccentColor: savedSiteInfo.genderKidsAccentColor || "#93A562",
-                slides: savedSiteInfo.slides || savedImages.slides || savedSettings.slides || []
+                ...(backendSettings.authSettings || {})
             };
+            const serverSocialLinks = backendSettings.socialLinks || {};
+            const serverFonts = backendSettings.fontSettings || {};
+            mergedSettings.facebookUrl =
+                serverSocialLinks.facebook || backendSettings.facebookUrl ||
+                cachedSettings.facebookUrl || settings.facebookUrl;
+            mergedSettings.instagramUrl =
+                serverSocialLinks.instagram || backendSettings.instagramUrl ||
+                cachedSettings.instagramUrl || settings.instagramUrl;
+            mergedSettings.twitterUrl =
+                serverSocialLinks.twitter || backendSettings.twitterUrl ||
+                cachedSettings.twitterUrl || settings.twitterUrl;
+            mergedSettings.youtubeUrl =
+                serverSocialLinks.youtube || backendSettings.youtubeUrl ||
+                cachedSettings.youtubeUrl || settings.youtubeUrl;
+            mergedSettings.linkedinUrl =
+                serverSocialLinks.linkedin || backendSettings.linkedinUrl ||
+                cachedSettings.linkedinUrl || settings.linkedinUrl;
+            mergedSettings.primaryFont =
+                serverFonts.primaryFont || backendSettings.primaryFont ||
+                cachedSettings.primaryFont || settings.primaryFont;
+            mergedSettings.headingFont =
+                serverFonts.headingFont || backendSettings.headingFont ||
+                cachedSettings.headingFont || settings.headingFont;
+            mergedSettings.bodyFont =
+                serverFonts.bodyFont || backendSettings.bodyFont ||
+                cachedSettings.bodyFont || settings.bodyFont;
+            mergedSettings.fontScale =
+                serverFonts.fontScale || backendSettings.fontScale ||
+                cachedSettings.fontScale || settings.fontScale;
+            const cachedImageValue = (field) =>
+                cachedSettings[field] || savedImages[field] || savedSettings[field] || null;
+
+            IMAGE_TYPES.forEach((field) => {
+                const serverValue = backendSettings[field] ?? backendSettings.authSettings?.[field];
+                const serverId = backendSettings[IMAGE_ID_FIELDS[field]] ??
+                    backendSettings.authSettings?.[IMAGE_ID_FIELDS[field]];
+                mergedSettings[field] = typeof serverValue === 'string' && serverValue.trim()
+                    ? serverValue
+                    : cachedImageValue(field);
+                mergedSettings[IMAGE_ID_FIELDS[field]] =
+                    serverId || cachedImageValue(IMAGE_ID_FIELDS[field]);
+            });
+
+            mergedSettings.genderMenOverlayOpacity =
+                backendSettings.genderMenOverlayOpacity ?? cachedSettings.genderMenOverlayOpacity ?? 40;
+            mergedSettings.genderWomenOverlayOpacity =
+                backendSettings.genderWomenOverlayOpacity ?? cachedSettings.genderWomenOverlayOpacity ?? 40;
+            mergedSettings.genderKidsOverlayOpacity =
+                backendSettings.genderKidsOverlayOpacity ?? cachedSettings.genderKidsOverlayOpacity ?? 40;
+            mergedSettings.genderMenTextColor =
+                backendSettings.genderMenTextColor || cachedSettings.genderMenTextColor || "#ffffff";
+            mergedSettings.genderWomenTextColor =
+                backendSettings.genderWomenTextColor || cachedSettings.genderWomenTextColor || "#ffffff";
+            mergedSettings.genderKidsTextColor =
+                backendSettings.genderKidsTextColor || cachedSettings.genderKidsTextColor || "#ffffff";
+            mergedSettings.genderMenAccentColor =
+                backendSettings.genderMenAccentColor || cachedSettings.genderMenAccentColor || "#B9853F";
+            mergedSettings.genderWomenAccentColor =
+                backendSettings.genderWomenAccentColor || cachedSettings.genderWomenAccentColor || "#C57887";
+            mergedSettings.genderKidsAccentColor =
+                backendSettings.genderKidsAccentColor || cachedSettings.genderKidsAccentColor || "#93A562";
+            mergedSettings.slides = Array.isArray(backendSettings.slides) && backendSettings.slides.length > 0
+                ? backendSettings.slides
+                : cachedSettings.slides || savedImages.slides || [];
 
             // Set image previews
             setImagePreviews({
@@ -700,15 +812,17 @@ const Settings = () => {
             setSettings(mergedSettings);
             setSiteNameInput(mergedSettings.siteName || settings.siteName);
 
-            // Update favicon
-            if (mergedSettings.favicon) {
-                updateFaviconInBrowser(mergedSettings.favicon);
-            }
+            updateFaviconInBrowser(mergedSettings);
 
             console.log('✅ Settings loaded with Cloudinary URLs');
+            if (loadedFromServer) {
+                await cacheSettingsLocally(mergedSettings);
+            }
+            return loadedFromServer;
         } catch (error) {
             console.error("Error loading settings:", error);
             setError("Failed to load settings. Using default settings.");
+            return false;
         } finally {
             setLoading(false);
         }
@@ -756,15 +870,13 @@ const Settings = () => {
         try {
             const result = await uploadImage(croppedImage, selectedType);
 
-            const imageUrl = result.imageUrl;
+            const imageUrl = result.secureUrl || result.imageUrl;
+            if (typeof imageUrl !== 'string' || !imageUrl.startsWith('https://')) {
+                throw new Error('Cloudinary did not return a secure HTTPS image URL.');
+            }
             const publicId = result.publicId;
             const idField = `${selectedType}Id`;
             const previousId = settings[idField];
-
-            // Delete old image from Cloudinary
-            if (previousId) {
-                await deleteImage(previousId);
-            }
 
             const nextSettings = {
                 ...settings,
@@ -777,15 +889,34 @@ const Settings = () => {
                 ...current,
                 [selectedType]: imageUrl
             }));
-            await saveToLocalStorage(nextSettings);
+            const persisted = await saveSettingsToServer(nextSettings);
+            if (persisted[selectedType] !== imageUrl) {
+                throw new Error(`The server did not confirm the saved ${selectedType} URL.`);
+            }
+            const publicSettings = await verifyPublicSettings(
+                (saved) => saved?.[selectedType] === imageUrl,
+                `${selectedType} URL`
+            );
+            const savedSettings = { ...nextSettings, ...publicSettings };
+            setSettings(savedSettings);
+            setImagePreviews((current) => ({
+                ...current,
+                [selectedType]: savedSettings[selectedType]
+            }));
+            await cacheSettingsLocally(savedSettings);
 
-            if (selectedType === 'favicon') {
-                updateFaviconInBrowser(imageUrl);
+            if (previousId && previousId !== publicId && !(await deleteImage(previousId))) {
+                toast.warning('The new image was saved, but the previous Cloudinary image could not be deleted.');
             }
 
             toast.success(`${selectedType.replace(/([A-Z])/g, ' $1').trim()} updated.`, { id: toastId });
         } catch (error) {
             console.error('Upload error:', error);
+            setSettings(settings);
+            setImagePreviews((current) => ({
+                ...current,
+                [selectedType]: settings[selectedType] || null
+            }));
             toast.error(error.message || "Failed to upload image", { id: toastId });
         } finally {
             setUploading(false);
@@ -811,14 +942,12 @@ const Settings = () => {
             const slide = settings.slides[cropSlideId];
             const result = await uploadImage(croppedImage, `slide_${slide.id}`);
 
-            const imageUrl = result.imageUrl;
-            const publicId = result.publicId;
-
-            // Delete old slide image
-            const oldImageId = slide.imageId || settings.slideImageIds?.[slide.id];
-            if (oldImageId) {
-                await deleteImage(oldImageId);
+            const imageUrl = result.secureUrl || result.imageUrl;
+            if (typeof imageUrl !== 'string' || !imageUrl.startsWith('https://')) {
+                throw new Error('Cloudinary did not return a secure HTTPS image URL.');
             }
+            const publicId = result.publicId;
+            const oldImageId = slide.imageId || settings.slideImageIds?.[slide.id];
 
             const updatedSlides = settings.slides.map((s, index) =>
                 index === cropSlideId
@@ -844,11 +973,34 @@ const Settings = () => {
                 ...current,
                 [cropSlideId]: imageUrl
             }));
-            await saveToLocalStorage(nextSettings);
+            const persisted = await saveSettingsToServer(nextSettings);
+            if (persisted.slides?.[cropSlideId]?.image !== imageUrl) {
+                throw new Error('The server did not confirm the saved hero image URL.');
+            }
+            const publicSettings = await verifyPublicSettings(
+                (saved) => saved?.slides?.[cropSlideId]?.image === imageUrl,
+                'hero image URL'
+            );
+            const savedSettings = { ...nextSettings, ...publicSettings };
+            setSettings(savedSettings);
+            setSlideImages((current) => ({
+                ...current,
+                [cropSlideId]: savedSettings.slides?.[cropSlideId]?.image || imageUrl
+            }));
+            await cacheSettingsLocally(savedSettings);
+
+            if (oldImageId && oldImageId !== publicId && !(await deleteImage(oldImageId))) {
+                toast.warning('The hero image was saved, but the previous Cloudinary image could not be deleted.');
+            }
 
             toast.success("Hero image uploaded.", { id: toastId });
         } catch (error) {
             console.error('Hero image upload error:', error);
+            setSettings(settings);
+            setSlideImages((current) => ({
+                ...current,
+                [cropSlideId]: settings.slides?.[cropSlideId]?.image || null
+            }));
             toast.error(error.message || "Failed to upload hero image", { id: toastId });
         } finally {
             setUploading(false);
@@ -864,10 +1016,6 @@ const Settings = () => {
     const removeImage = async (type) => {
         const idField = `${type}Id`;
         const imageId = settings[idField];
-
-        if (imageId) {
-            await deleteImage(imageId);
-        }
 
         const nextSettings = {
             ...settings,
@@ -885,8 +1033,25 @@ const Settings = () => {
             fileInputRefs[type].current.value = '';
         }
 
-        await saveToLocalStorage(nextSettings);
-        toast.info(`${type.replace(/([A-Z])/g, ' $1').trim()} removed`);
+        try {
+            const persisted = await saveSettingsToServer(nextSettings, [type, idField]);
+            const savedSettings = { ...nextSettings, ...persisted };
+            setSettings(savedSettings);
+            await cacheSettingsLocally(savedSettings);
+
+            if (imageId && !(await deleteImage(imageId))) {
+                toast.warning('The setting was cleared, but its Cloudinary image could not be deleted.');
+            } else {
+                toast.info(`${type.replace(/([A-Z])/g, ' $1').trim()} removed`);
+            }
+        } catch (error) {
+            setSettings(settings);
+            setImagePreviews((current) => ({
+                ...current,
+                [type]: settings[type] || null
+            }));
+            toast.error(error.message || `Unable to remove ${type}.`);
+        }
     };
 
     // ============================================================
@@ -897,10 +1062,6 @@ const Settings = () => {
         if (!slide) return;
 
         const imageId = slide.imageId || settings.slideImageIds?.[slide.id];
-
-        if (imageId) {
-            await deleteImage(imageId);
-        }
 
         const updatedSlides = settings.slides.map((item, itemIndex) =>
             itemIndex === index
@@ -923,8 +1084,25 @@ const Settings = () => {
             delete next[index];
             return next;
         });
-        await saveToLocalStorage(nextSettings);
-        toast.info("Hero image removed");
+        try {
+            const persisted = await saveSettingsToServer(nextSettings);
+            const savedSettings = { ...nextSettings, ...persisted };
+            setSettings(savedSettings);
+            await cacheSettingsLocally(savedSettings);
+
+            if (imageId && !(await deleteImage(imageId))) {
+                toast.warning('The hero image was removed from settings, but its Cloudinary file could not be deleted.');
+            } else {
+                toast.info("Hero image removed");
+            }
+        } catch (error) {
+            setSettings(settings);
+            setSlideImages((current) => ({
+                ...current,
+                [index]: slide.image || null
+            }));
+            toast.error(error.message || "Unable to remove hero image.");
+        }
     };
 
     // ============================================================
@@ -987,10 +1165,6 @@ const Settings = () => {
         const slide = settings.slides[index];
         const imageId = slide.imageId || settings.slideImageIds?.[slide.id];
 
-        if (imageId) {
-            await deleteImage(imageId);
-        }
-
         const updatedSlides = settings.slides.filter((_, i) => i !== index);
         const updatedImageIds = { ...(settings.slideImageIds || {}) };
         delete updatedImageIds[slide.id];
@@ -1002,11 +1176,33 @@ const Settings = () => {
         };
 
         setSettings(nextSettings);
-        await saveToLocalStorage(nextSettings);
-        const updatedSlideImages = { ...slideImages };
-        delete updatedSlideImages[index];
-        setSlideImages(updatedSlideImages);
-        toast.success("✅ Slide removed successfully");
+        try {
+            const persisted = await saveSettingsToServer(nextSettings);
+            if (persisted.slides?.length !== updatedSlides.length) {
+                throw new Error('The server did not confirm the hero slide update.');
+            }
+            const publicSettings = await verifyPublicSettings(
+                (saved) => saved?.slides?.length === updatedSlides.length,
+                'hero slide update'
+            );
+            const savedSettings = { ...nextSettings, ...publicSettings };
+            setSettings(savedSettings);
+            setSlideImages(Object.fromEntries(
+                (savedSettings.slides || []).flatMap((item, slideIndex) =>
+                    item.image ? [[slideIndex, item.image]] : []
+                )
+            ));
+            await cacheSettingsLocally(savedSettings);
+
+            if (imageId && !(await deleteImage(imageId))) {
+                toast.warning('The slide was removed, but its Cloudinary image could not be deleted.');
+            }
+            toast.success("✅ Slide removed successfully");
+        } catch (error) {
+            setSettings(settings);
+            setSlideImages(slideImages);
+            toast.error(error.message || "Unable to remove the slide.");
+        }
     };
 
     // ============================================================
@@ -1067,45 +1263,53 @@ const Settings = () => {
     const saveSettings = async () => {
         setIsSaving(true);
         try {
-            await saveToLocalStorage();
-
-            const token = getToken();
-            if (token) {
-                try {
-                    const backendData = { ...settings };
-                    const response = await fetch(`${API_URL}/settings`, {
-                        method: 'PUT',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${token}`
-                        },
-                        body: JSON.stringify(backendData)
-                    });
-                    if (!response.ok) {
-                        const result = await response.json().catch(() => ({}));
-                        throw new Error(result.message || 'Server rejected the settings update.');
-                    }
-                    const data = await response.json();
-                    if (!data.success) {
-                        throw new Error(data.message || 'Settings were not saved.');
-                    }
-                    toast.success("Settings saved to server!");
-                    setBackendAvailable(true);
-                } catch (backendError) {
-                    console.warn('Backend save failed:', backendError.message);
-                    setBackendAvailable(false);
-                    toast.warning("Settings saved locally only. Server unavailable.");
-                }
-            } else {
-                throw new Error('Your admin session has expired. Please sign in again.');
-            }
-
+            const persisted = await saveSettingsToServer(settings);
+            const savedSettings = { ...settings, ...persisted };
+            setSettings(savedSettings);
+            await cacheSettingsLocally(savedSettings);
             setLastSaved(new Date());
+            toast.success("Settings saved to server!");
         } catch (error) {
             console.error("Error saving settings:", error);
+            setBackendAvailable(false);
             toast.error(error.message || "Failed to save settings. Please try again.");
         } finally {
             setIsSaving(false);
+        }
+    };
+
+    const clearSettingsCache = async () => {
+        ['site_settings', 'site_info', 'site_images'].forEach((key) =>
+            localStorage.removeItem(key)
+        );
+        setIsSaving(true);
+        let refreshed = false;
+        try {
+            refreshed = await loadSettings();
+        } finally {
+            setIsSaving(false);
+        }
+
+        if (refreshed) {
+            toast.success("Settings cache cleared and refreshed from the server.");
+        } else {
+            toast.error("The local settings cache was cleared, but the server could not be reached.");
+        }
+    };
+
+    const forceRefreshSettings = async () => {
+        setIsSaving(true);
+        let refreshed = false;
+        try {
+            refreshed = await loadSettings();
+        } finally {
+            setIsSaving(false);
+        }
+
+        if (refreshed) {
+            toast.success("Settings refreshed from the server.");
+        } else {
+            toast.error("Unable to refresh settings from the server.");
         }
     };
 
@@ -1203,13 +1407,18 @@ const Settings = () => {
                     )}
                 </div>
                 <div className="flex gap-3 flex-wrap">
-                    <button onClick={() => {
-                        ['site_settings', 'site_info', 'site_images'].forEach(key => localStorage.removeItem(key));
-                        window.location.reload();
-                    }} className="bg-red-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-red-700">
+                    <button
+                        onClick={clearSettingsCache}
+                        disabled={isSaving || uploading}
+                        className="bg-red-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-red-700 disabled:opacity-50"
+                    >
                         <FiAlertCircle /> Clear Cache
                     </button>
-                    <button onClick={saveSettings} className="bg-green-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-green-700">
+                    <button
+                        onClick={forceRefreshSettings}
+                        disabled={isSaving || uploading}
+                        className="bg-green-600 text-white px-4 py-2 rounded-lg flex items-center gap-2 hover:bg-green-700 disabled:opacity-50"
+                    >
                         <FiRefreshCw /> Force Refresh
                     </button>
                 </div>
@@ -1263,7 +1472,7 @@ const Settings = () => {
                                     setSiteNameInput(newName);
                                     setSettings(prev => ({ ...prev, siteName: newName }));
                                 }}
-                                onBlur={() => saveToLocalStorage().catch(err => console.error(err))}
+                                onBlur={saveSettings}
                                 className="w-full px-3 py-2 border rounded-lg dark:bg-gray-700 dark:border-gray-600 dark:text-white"
                                 placeholder="Enter your site name"
                             />
@@ -1944,18 +2153,6 @@ const Settings = () => {
                 <ImageCropper
                     image={cropImage}
                     cropType={cropType}
-                    aspectRatio={
-                        cropType === 'favicon' ||
-                        cropType === 'logo' ||
-                        cropType === 'footerLogo'
-                            ? 1
-                            : cropType === 'slide' || 
-                              cropType === 'genderMenBackground' || 
-                              cropType === 'genderWomenBackground' || 
-                              cropType === 'genderKidsBackground'
-                                ? 16 / 9
-                                : null
-                    }
                     onCropComplete={handleCropComplete}
                     onClose={() => {
                         setCropImage(null);

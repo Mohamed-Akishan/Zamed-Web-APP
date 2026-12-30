@@ -1,5 +1,6 @@
 // src/context/SiteContext.jsx
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { updateFaviconFromSettings } from "../services/faviconService";
 
 const API_URL = (
     import.meta.env.VITE_API_URL ||
@@ -7,6 +8,8 @@ const API_URL = (
         ? "http://localhost:5000/api"
         : "https://zamed-backend-1.onrender.com/api")
 ).replace(/\/$/, "");
+
+const SITE_SETTINGS_TIMEOUT_MS = 10000;
 
 const DEFAULT_SITE_INFO = {
     siteName: "Zamed",
@@ -46,8 +49,8 @@ const unwrapSettings = (result) => {
     return result.settings ?? result.data?.settings ?? result.data ?? result;
 };
 
-const isPublicImage = (value) =>
-    typeof value === "string" && /^https?:\/\//i.test(value);
+const isImageSource = (value) =>
+    typeof value === "string" && (/^https?:\/\//i.test(value) || /^data:image\//i.test(value));
 
 const normalizeSlides = (slides = []) => {
     if (!Array.isArray(slides)) return [];
@@ -57,9 +60,9 @@ const normalizeSlides = (slides = []) => {
         .map((slide, index) => ({
             ...slide,
             id: slide.id ?? slide._id ?? `slide-${index + 1}`,
-            image: isPublicImage(slide.image)
+            image: isImageSource(slide.image)
                 ? slide.image
-                : isPublicImage(slide.imageUrl)
+                : isImageSource(slide.imageUrl)
                     ? slide.imageUrl
                     : null,
             active: slide.active !== false,
@@ -67,6 +70,34 @@ const normalizeSlides = (slides = []) => {
         }))
         .sort((a, b) => a.order - b.order);
 };
+
+const buildImageManifest = (siteInfo) => ({
+    logo: siteInfo.logo,
+    logoId: siteInfo.logoId,
+    footerLogo: siteInfo.footerLogo,
+    footerLogoId: siteInfo.footerLogoId,
+    favicon: siteInfo.favicon,
+    faviconId: siteInfo.faviconId,
+    heroImage: siteInfo.heroImage,
+    heroImageId: siteInfo.heroImageId,
+    loginBackground: siteInfo.loginBackground,
+    loginBackgroundId: siteInfo.loginBackgroundId,
+    registerBackground: siteInfo.registerBackground,
+    registerBackgroundId: siteInfo.registerBackgroundId,
+    authSideImage: siteInfo.authSideImage,
+    authSideImageId: siteInfo.authSideImageId,
+    loginPromoImage: siteInfo.loginPromoImage,
+    loginPromoImageId: siteInfo.loginPromoImageId,
+    registerPromoImage: siteInfo.registerPromoImage,
+    registerPromoImageId: siteInfo.registerPromoImageId,
+    genderMenBackground: siteInfo.genderMenBackground,
+    genderMenBackgroundId: siteInfo.genderMenBackgroundId,
+    genderWomenBackground: siteInfo.genderWomenBackground,
+    genderWomenBackgroundId: siteInfo.genderWomenBackgroundId,
+    genderKidsBackground: siteInfo.genderKidsBackground,
+    genderKidsBackgroundId: siteInfo.genderKidsBackgroundId,
+    slides: siteInfo.slides
+});
 
 const buildSiteInfo = (settings = {}, localInfo = {}, localImages = {}) => {
     const socialLinks = settings.socialLinks || localInfo.socialLinks || {};
@@ -84,30 +115,30 @@ const buildSiteInfo = (settings = {}, localInfo = {}, localImages = {}) => {
         siteEmail: settings.siteEmail || localInfo.siteEmail || DEFAULT_SITE_INFO.siteEmail,
         sitePhone: settings.sitePhone || localInfo.sitePhone || DEFAULT_SITE_INFO.sitePhone,
         siteAddress: settings.siteAddress || localInfo.siteAddress || "",
-        logo: isPublicImage(settings.logo)
+        logo: isImageSource(settings.logo)
             ? settings.logo
-            : isPublicImage(localInfo.logo)
+            : isImageSource(localInfo.logo)
                 ? localInfo.logo
-                : isPublicImage(localImages.logo)
+                : isImageSource(localImages.logo)
                     ? localImages.logo
                     : null,
-        footerLogo: isPublicImage(settings.footerLogo)
+        footerLogo: isImageSource(settings.footerLogo)
             ? settings.footerLogo
-            : isPublicImage(localInfo.footerLogo)
+            : isImageSource(localInfo.footerLogo)
                 ? localInfo.footerLogo
-                : isPublicImage(localImages.footerLogo)
+                : isImageSource(localImages.footerLogo)
                     ? localImages.footerLogo
                     : null,
-        favicon: isPublicImage(settings.favicon)
+        favicon: isImageSource(settings.favicon)
             ? settings.favicon
-            : isPublicImage(localInfo.favicon)
+            : isImageSource(localInfo.favicon)
                 ? localInfo.favicon
-                : isPublicImage(localImages.favicon)
+                : isImageSource(localImages.favicon)
                     ? localImages.favicon
                     : null,
-        heroImage: isPublicImage(settings.heroImage)
+        heroImage: isImageSource(settings.heroImage)
             ? settings.heroImage
-            : isPublicImage(localInfo.heroImage)
+            : isImageSource(localInfo.heroImage)
                 ? localInfo.heroImage
                 : null,
         slides: remoteSlides.length > 0 ? remoteSlides : localSlides,
@@ -127,26 +158,6 @@ const buildSiteInfo = (settings = {}, localInfo = {}, localImages = {}) => {
         currency,
         currencySymbol: CURRENCY_SYMBOLS[currency] || "$"
     };
-};
-
-const updateFavicon = (faviconUrl) => {
-    if (!faviconUrl) return;
-
-    let link = document.querySelector("link[rel='icon']");
-    if (!link) {
-        link = document.createElement("link");
-        link.rel = "icon";
-        document.head.appendChild(link);
-    }
-    link.href = faviconUrl;
-
-    let appleLink = document.querySelector("link[rel='apple-touch-icon']");
-    if (!appleLink) {
-        appleLink = document.createElement("link");
-        appleLink.rel = "apple-touch-icon";
-        document.head.appendChild(appleLink);
-    }
-    appleLink.href = faviconUrl;
 };
 
 const SiteContext = createContext({
@@ -170,12 +181,22 @@ export const SiteProvider = ({ children }) => {
         const controller = new AbortController();
         requestRef.current = controller;
 
-        const localSettings = safeParse(localStorage.getItem("site_settings"), {});
-        const localInfo = safeParse(localStorage.getItem("site_info"), {});
-        const localImages = safeParse(localStorage.getItem("site_images"), {});
+        let localSettings = {};
+        let localInfo = {};
+        let localImages = {};
 
         try {
+            localSettings = safeParse(localStorage.getItem("site_settings"), {});
+            localInfo = safeParse(localStorage.getItem("site_info"), {});
+            localImages = safeParse(localStorage.getItem("site_images"), {});
+        } catch (storageError) {
+            console.warn("Unable to read cached website settings:", storageError);
+        }
+
+        let timeoutId;
+        try {
             setLoading(true);
+            timeoutId = setTimeout(() => controller.abort(), SITE_SETTINGS_TIMEOUT_MS);
 
             const response = await fetch(`${API_URL}/settings`, {
                 method: "GET",
@@ -190,16 +211,33 @@ export const SiteProvider = ({ children }) => {
             }
 
             const remoteSettings = unwrapSettings(result);
-            const nextSiteInfo = buildSiteInfo(remoteSettings, localInfo, localImages);
+            const nextSiteInfo = buildSiteInfo(remoteSettings);
+            const imageManifest = buildImageManifest(nextSiteInfo);
 
             // Cache only public server data. The server remains authoritative.
-            localStorage.setItem("site_settings", JSON.stringify(remoteSettings));
-            localStorage.setItem("site_info", JSON.stringify(nextSiteInfo));
+            const cachedSettings = JSON.stringify(remoteSettings);
+            const cachedSiteInfo = JSON.stringify(nextSiteInfo);
+            const cachedImages = JSON.stringify(imageManifest);
+            if (localStorage.getItem("site_settings") !== cachedSettings) {
+                localStorage.setItem("site_settings", cachedSettings);
+            }
+            if (localStorage.getItem("site_info") !== cachedSiteInfo) {
+                localStorage.setItem("site_info", cachedSiteInfo);
+            }
+            if (localStorage.getItem("site_images") !== cachedImages) {
+                localStorage.setItem("site_images", cachedImages);
+            }
 
             if (mountedRef.current) {
                 setSiteInfo(nextSiteInfo);
                 setError(null);
-                updateFavicon(nextSiteInfo.favicon);
+                updateFaviconFromSettings(nextSiteInfo);
+                window.dispatchEvent(new CustomEvent("siteInfoUpdated", {
+                    detail: nextSiteInfo
+                }));
+                window.dispatchEvent(new CustomEvent("siteImagesUpdated", {
+                    detail: imageManifest
+                }));
                 window.dispatchEvent(new CustomEvent("logoUpdated", {
                     detail: { logo: nextSiteInfo.logo, logoId: nextSiteInfo.logoId }
                 }));
@@ -208,18 +246,31 @@ export const SiteProvider = ({ children }) => {
                 }));
             }
         } catch (loadError) {
-            if (loadError?.name === "AbortError") return;
+            if (
+                loadError?.name === "AbortError" &&
+                (!mountedRef.current || requestRef.current !== controller)
+            ) {
+                return;
+            }
 
-            console.warn("Unable to load server settings; using browser cache:", loadError);
+            const error = loadError?.name === "AbortError"
+                ? new Error(`Website settings request timed out after ${SITE_SETTINGS_TIMEOUT_MS / 1000} seconds`)
+                : loadError;
+            const errorMessage = error?.message === "Failed to fetch"
+                ? "The backend could not be reached. Check the API connection and retry."
+                : error?.message || "Unable to load website settings";
+
+            console.warn("Unable to load server settings; using browser cache:", error);
             const fallbackInfo = buildSiteInfo(localSettings, localInfo, localImages);
 
             if (mountedRef.current) {
                 setSiteInfo(fallbackInfo);
-                setError(loadError?.message || "Unable to load website settings");
-                updateFavicon(fallbackInfo.favicon);
+                setError(errorMessage);
+                updateFaviconFromSettings(fallbackInfo);
             }
         } finally {
-            if (mountedRef.current && !controller.signal.aborted) {
+            clearTimeout(timeoutId);
+            if (mountedRef.current && requestRef.current === controller) {
                 setLoading(false);
             }
         }
@@ -231,22 +282,18 @@ export const SiteProvider = ({ children }) => {
 
         const refresh = () => loadSiteInfo();
         const handleStorage = (event) => {
-            if (!event.key || ["site_settings", "site_info", "site_images"].includes(event.key)) {
+            if (["site_settings", "site_info", "site_images"].includes(event.key)) {
                 loadSiteInfo();
             }
         };
 
         window.addEventListener("settingsSaved", refresh);
-        window.addEventListener("siteInfoUpdated", refresh);
-        window.addEventListener("siteImagesUpdated", refresh);
         window.addEventListener("storage", handleStorage);
 
         return () => {
             mountedRef.current = false;
             requestRef.current?.abort();
             window.removeEventListener("settingsSaved", refresh);
-            window.removeEventListener("siteInfoUpdated", refresh);
-            window.removeEventListener("siteImagesUpdated", refresh);
             window.removeEventListener("storage", handleStorage);
         };
     }, [loadSiteInfo]);

@@ -13,7 +13,6 @@ export default defineConfig({
       // Fix for connection refused issues
       protocol: 'ws',
       host: 'localhost',
-      port: 5173,
     },
     watch: {
       usePolling: false,

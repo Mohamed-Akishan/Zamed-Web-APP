@@ -30,18 +30,15 @@ const Hero = () => {
             const savedImages = JSON.parse(localStorage.getItem('site_images') || '{}');
             const siteSettings = JSON.parse(localStorage.getItem('site_settings') || '{}');
             
-            let slidesData = siteInfoData.slides || 
-                            siteInfo?.slides || 
-                            siteSettings.slides || 
-                            [];
-            
-            // Also try to get slides from auth settings
-            if (!slidesData || slidesData.length === 0) {
-                const authSlides = siteInfoData.authSettings?.slides || [];
-                if (authSlides.length > 0) {
-                    slidesData = authSlides;
-                }
-            }
+            const slideCandidates = [
+                siteInfo?.slides,
+                siteSettings.slides,
+                siteInfoData.slides,
+                siteInfoData.authSettings?.slides
+            ];
+            const slidesData = slideCandidates.find(
+                (candidate) => Array.isArray(candidate) && candidate.length > 0
+            ) || [];
 
             // Process slides with images
             const slidesWithImages = slidesData.map((slide, index) => {

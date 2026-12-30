@@ -31,8 +31,12 @@ export const AuthProvider = ({ children }) => {
             setUser(response.user);
         } catch (error) {
             console.error('Failed to load user:', error);
-            localStorage.removeItem('token');
-            setToken(null);
+            if (error.status === 401 || error.status === 403) {
+                localStorage.removeItem('token');
+                setToken(null);
+            } else {
+                toast.error(`Unable to verify your session: ${error.message}`);
+            }
         } finally {
             setLoading(false);
         }

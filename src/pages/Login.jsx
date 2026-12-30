@@ -12,6 +12,7 @@ import {
 } from "react-icons/fi";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
+import { useSite } from "../context/SiteContext";
 
 // ============================================================
 // FIX: Define API_URL directly in the file
@@ -229,11 +230,14 @@ const FacebookIcon = () => (
 const Login = () => {
   const navigate = useNavigate();
   const location = useLocation();
+  const { siteInfo } = useSite();
 
   const [auth, setAuth] = useState(DEFAULT_AUTH);
   const [assets, setAssets] = useState({
     logo: null,
     background: null,
+    sideImage: null,
+    promoImage: null,
   });
 
   const [email, setEmail] = useState(
@@ -265,23 +269,32 @@ const Login = () => {
     [location.state]
   );
 
-  const loadAuthSettings = async () => {
-    try {
+  useEffect(() => {
+    let active = true;
+
+    const loadAuthSettings = async () => {
+      try {
       const siteSettings = JSON.parse(
         localStorage.getItem("site_settings") || "{}"
       );
-      const siteInfo = JSON.parse(localStorage.getItem("site_info") || "{}");
+      const cachedSiteInfo = JSON.parse(localStorage.getItem("site_info") || "{}");
       const siteImages = JSON.parse(
         localStorage.getItem("site_images") || "{}"
       );
-      const authSettings = siteInfo.authSettings || {};
+      const publicSettings = siteInfo;
+      const authSettings = {
+        ...(cachedSiteInfo.authSettings || {}),
+        ...(publicSettings.authSettings || {})
+      };
 
       const merged = {
         ...DEFAULT_AUTH,
         ...siteSettings,
+        ...cachedSiteInfo,
+        ...publicSettings,
         ...authSettings,
         siteName:
-          siteInfo.siteName ||
+          publicSettings.siteName ||
           siteSettings.siteName ||
           DEFAULT_AUTH.siteName,
         primaryFont:
@@ -301,52 +314,71 @@ const Login = () => {
       };
 
       const logoId =
-        siteInfo.logoId || siteSettings.logoId || siteImages.logoId;
+        publicSettings.logoId || cachedSiteInfo.logoId ||
+        siteSettings.logoId || siteImages.logoId;
 
       const backgroundId =
+        publicSettings.loginBackgroundId ||
         authSettings.loginBackgroundId ||
-        siteInfo.loginBackgroundId ||
         siteSettings.loginBackgroundId ||
         siteImages.loginBackgroundId;
 
-      const [logoFromDb, backgroundFromDb] = await Promise.all([
-        getStoredImage(logoId),
-        getStoredImage(backgroundId),
+      const sideImageId =
+        publicSettings.authSideImageId || authSettings.authSideImageId ||
+        siteSettings.authSideImageId || siteImages.authSideImageId;
+      const promoImageId =
+        publicSettings.loginPromoImageId || authSettings.loginPromoImageId ||
+        siteSettings.loginPromoImageId || siteImages.loginPromoImageId;
+      const [logoFromDb, backgroundFromDb, sideImageFromDb, promoImageFromDb] = await Promise.all([
+        publicSettings.logo || cachedSiteInfo.logo ? null : getStoredImage(logoId),
+        publicSettings.loginBackground || authSettings.loginBackground
+          ? null
+          : getStoredImage(backgroundId),
+        publicSettings.authSideImage || authSettings.authSideImage
+          ? null
+          : getStoredImage(sideImageId),
+        publicSettings.loginPromoImage || authSettings.loginPromoImage
+          ? null
+          : getStoredImage(promoImageId),
       ]);
 
-      setAuth(merged);
-      setAssets({
-        logo: logoFromDb || siteImages.logo || null,
-        background:
-          backgroundFromDb ||
-          siteImages.loginBackground ||
-          authSettings.loginBackground ||
-          null,
-      });
-    } catch (error) {
-      console.warn("Could not load login settings:", error);
-    }
-  };
+      if (active) {
+        setAuth(merged);
+        setAssets({
+          logo: publicSettings.logo || cachedSiteInfo.logo || siteImages.logo || logoFromDb || null,
+          background:
+            publicSettings.loginBackground ||
+            authSettings.loginBackground ||
+            cachedSiteInfo.loginBackground ||
+            siteImages.loginBackground ||
+            backgroundFromDb ||
+            null,
+          sideImage:
+            publicSettings.authSideImage ||
+            authSettings.authSideImage ||
+            cachedSiteInfo.authSideImage ||
+            siteImages.authSideImage ||
+            sideImageFromDb ||
+            null,
+          promoImage:
+            publicSettings.loginPromoImage ||
+            authSettings.loginPromoImage ||
+            cachedSiteInfo.loginPromoImage ||
+            siteImages.loginPromoImage ||
+            promoImageFromDb ||
+            null,
+        });
+      }
+      } catch (error) {
+        console.warn("Could not load login settings:", error);
+      }
+    };
 
-  useEffect(() => {
     loadAuthSettings();
-
-    const refresh = () => {
-      loadAuthSettings();
-    };
-
-    window.addEventListener("authSettingsUpdated", refresh);
-    window.addEventListener("siteImagesUpdated", refresh);
-    window.addEventListener("settingsSaved", refresh);
-    window.addEventListener("storage", refresh);
-
     return () => {
-      window.removeEventListener("authSettingsUpdated", refresh);
-      window.removeEventListener("siteImagesUpdated", refresh);
-      window.removeEventListener("settingsSaved", refresh);
-      window.removeEventListener("storage", refresh);
+      active = false;
     };
-  }, []);
+  }, [siteInfo]);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -520,7 +552,7 @@ const Login = () => {
       <div className="absolute inset-0 bg-gradient-to-r from-white/[0.01] via-transparent to-black/[0.02]" />
 
       <div className="relative z-10 mx-auto flex min-h-screen max-w-[1720px] items-center justify-end px-3 py-4 sm:px-6 sm:py-6 lg:px-10 xl:px-16">
-        {!assets.background && (
+        {(!assets.background || assets.sideImage || assets.promoImage) && (
           <motion.div
             initial={{ opacity: 0, x: -30 }}
             animate={{ opacity: 1, x: 0 }}
@@ -563,6 +595,13 @@ const Login = () => {
             <p className="mt-5 max-w-md text-base leading-7 text-[#66594e]">
               {auth.loginPromoText}
             </p>
+            {assets.sideImage && (
+              <img
+                src={assets.sideImage}
+                alt=""
+                className="mt-6 max-h-52 max-w-sm rounded-2xl object-cover shadow-xl"
+              />
+            )}
           </motion.div>
         )}
 
@@ -580,6 +619,14 @@ const Login = () => {
             className="pointer-events-none absolute -right-20 -top-20 h-52 w-52 rounded-full opacity-10 blur-3xl"
             style={{ background: auth.authPrimaryColor }}
           />
+
+          {assets.promoImage && (
+            <img
+              src={assets.promoImage}
+              alt={`${auth.siteName} login promotion`}
+              className="relative z-10 mb-5 h-32 w-full rounded-xl object-cover"
+            />
+          )}
 
           <div className="relative z-10">
             <div className="mb-7 flex items-center justify-between gap-4">
